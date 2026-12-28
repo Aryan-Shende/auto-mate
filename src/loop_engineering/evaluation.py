@@ -9,6 +9,7 @@ verifier's review) stay separate inputs; each score records which one it came fr
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from loop_engineering.config import WEIGHT_KEYS, EvaluationConfig
 from loop_engineering.models import (
@@ -58,7 +59,9 @@ def evaluate(cfg: EvaluationConfig, criteria: list[str], report: VerificationRep
         scores["documentation"] = review.scores.documentation
     ordered = {k: scores[k] for k in WEIGHT_KEYS}
     total = sum(cfg.weights[k] * ordered[k] / 100 for k in WEIGHT_KEYS)
-    sources = {k: ("deterministic" if k == "automated_tests" else "ai") for k in WEIGHT_KEYS}
+    sources: dict[str, Literal["deterministic", "ai"]] = {
+        k: ("deterministic" if k == "automated_tests" else "ai") for k in WEIGHT_KEYS
+    }
 
     # ------------------------------------------------------------------- gates
     critical_ai = [f for f in (review.findings if review else []) if f.severity == "critical"]
@@ -93,7 +96,7 @@ def evaluate(cfg: EvaluationConfig, criteria: list[str], report: VerificationRep
     critical = [*synthesized, *critical_ai]
 
     all_pass = all(g.passed for g in gates)
-    recommendation = "approve" if all_pass and total >= cfg.pass_threshold else "iterate"
+    recommendation: Literal["approve", "iterate"] = "approve" if all_pass and total >= cfg.pass_threshold else "iterate"
     feedback = Feedback() if recommendation == "approve" else _build_feedback(report, unmet, assessed, gates, total, cfg.pass_threshold, critical_ai, other_ai)  # fmt: skip
     return Evaluation(
         criterion_scores=ordered, score_sources=sources, total_score=round(total, 2), gates=gates,

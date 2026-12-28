@@ -219,7 +219,7 @@ class ClaudeCodeExecutor(Executor):
                 status=RunStatus.FAILED, failure_class=failure, error_message=redact(message), **fields
             )
 
-        common = {
+        common: dict[str, Any] = {
             "cost_usd": payload.get("total_cost_usd"),
             "session_id": payload.get("session_id"),
             "permission_denials": payload.get("permission_denials") or [],

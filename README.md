@@ -137,6 +137,8 @@ Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interru
 
 ```bash
 uv run pytest            # ~190 tests, no Claude subscription or network needed
+uv run mypy              # strict-enough typing gate over src/ (clean)
+uv run ruff check src    # lint
 loop-engineering smoke-test   # optional, uses a little real quota
 ```
 

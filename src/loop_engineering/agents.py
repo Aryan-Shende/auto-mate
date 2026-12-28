@@ -103,15 +103,17 @@ class AgentRunner:
                 tier=route.tier.value, routing_reason=route.reason, output_reference=str(log_path),
             )  # fmt: skip
         )
+        execution_id = row.execution_id
+        assert execution_id is not None  # set by the INSERT
         try:
             result = self.executor.execute(request)
         except BaseException:
             self.store.update_execution(
-                row.execution_id, execution_status=RunStatus.INTERRUPTED, completed_at=utcnow()
+                execution_id, execution_status=RunStatus.INTERRUPTED, completed_at=utcnow()
             )
             raise
         self.store.update_execution(
-            row.execution_id, execution_status=result.status, exit_code=result.exit_code,
+            execution_id, execution_status=result.status, exit_code=result.exit_code,
             completed_at=result.completed_at, model=result.model, effort=result.effort, cost_usd=result.cost_usd,
         )  # fmt: skip
         self._write_log(result, role, log_path)

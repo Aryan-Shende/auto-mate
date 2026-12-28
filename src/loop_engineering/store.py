@@ -177,7 +177,8 @@ class Store:
         return _decode(Task, row, _JSON_TASK_FIELDS)
 
     def list_tasks(self, statuses: Iterable[TaskStatus] | None = None, limit: int | None = None) -> list[Task]:
-        sql, params = "SELECT * FROM tasks", []
+        sql = "SELECT * FROM tasks"
+        params: list[Any] = []
         if statuses is not None:
             wanted = [s.value for s in statuses]
             sql += f" WHERE status IN ({', '.join('?' for _ in wanted)})"
@@ -273,7 +274,8 @@ class Store:
         self._db.execute("DELETE FROM verification_results WHERE iteration_id = ?", (iteration_id,))
 
     def list_verifications(self, task_id: str, iteration_id: int | None = None) -> list[VerificationResult]:
-        sql, params = "SELECT * FROM verification_results WHERE task_id = ?", [task_id]
+        sql = "SELECT * FROM verification_results WHERE task_id = ?"
+        params: list[Any] = [task_id]
         if iteration_id is not None:
             sql += " AND iteration_id = ?"
             params.append(iteration_id)

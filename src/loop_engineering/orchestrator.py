@@ -352,7 +352,8 @@ class Orchestrator:
                 number = run.task.current_iteration
                 run.iteration = next(i for i in self.store.list_iterations(task_id) if i.iteration_number == number)
                 if run.iteration.completed_at is not None:  # resumed: reopen the iteration that was cut short
-                    reopened = {"completed_at": None, "verification_status": "pending"}
+                    assert run.iteration.iteration_id is not None
+                    reopened: dict[str, str | None] = {"completed_at": None, "verification_status": "pending"}
                     if begin == "implement":
                         reopened["implementation_status"] = "pending"
                     self.store.update_iteration(run.iteration.iteration_id, **reopened)
