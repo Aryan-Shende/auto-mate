@@ -1,0 +1,223 @@
+"""Integration tests for the Claude Code adapter against a fake `claude` executable."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import stat
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from fakes import FAKE_CLI
+from loop_engineering.config import ClaudeConfig, RoutingConfig
+from loop_engineering.errors import ConfigError, FailureClass
+from loop_engineering.executors.base import ExecutionRequest
+from loop_engineering.executors.claude import ClaudeCodeExecutor
+from loop_engineering.models import AgentRole, Effort, RunStatus, Tier
+
+
+
+@pytest.fixture
+def fake_cli(tmp_path: Path) -> Path:
+    path = tmp_path / "fake-claude"
+    path.write_text(FAKE_CLI)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+@pytest.fixture
+def log(tmp_path: Path, monkeypatch) -> Path:
+    path = tmp_path / "invocation.json"
+    monkeypatch.setenv("FAKE_LOG", str(path))
+    return path
+
+
+def make_executor(fake: Path, auth: str = "subscription", environ: dict | None = None) -> ClaudeCodeExecutor:
+    env = {**os.environ, **(environ or {})}
+    return ClaudeCodeExecutor(ClaudeConfig(executable=str(fake), auth=auth), RoutingConfig(), environ=env)
+
+
+def request(tmp_path: Path, prompt: str = "OK go", **kw) -> ExecutionRequest:
+    data = dict(role=AgentRole.IMPLEMENTER, prompt=prompt, cwd=tmp_path, tier=Tier.STANDARD, timeout_seconds=30,
+                allowed_tools=["Read", "Bash(git diff *)"], json_schema={"type": "object"}, max_budget_usd=2.5)  # fmt: skip
+    return ExecutionRequest(**{**data, **kw})
+
+
+def recorded(log: Path) -> dict:
+    return json.loads(log.read_text())
+
+
+# ------------------------------------------------------------------ success
+
+
+def test_success_normalizes_structured_output_cost_and_metadata(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path))
+    assert result.ok and result.exit_code == 0 and result.failure_class is None
+    assert result.structured_output == {"ok": True} and result.cost_usd == 0.02
+    assert (result.model, result.effort) == ("sonnet", "medium")
+    assert result.session_id == "s1" and result.completed_at >= result.started_at
+
+
+def test_command_is_an_isolated_argv_array_and_prompt_goes_via_stdin(fake_cli, log, tmp_path):
+    make_executor(fake_cli).execute(request(tmp_path, prompt="OK secret-prompt-body"))
+    seen = recorded(log)
+    argv = seen["argv"]
+    assert "secret-prompt-body" not in " ".join(argv) and seen["prompt"] == "OK secret-prompt-body"
+    assert seen["cwd"] == str(tmp_path.resolve())
+    for flag in ("--no-session-persistence", "--strict-mcp-config"):
+        assert flag in argv
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+    assert argv[argv.index("--tools") + 1] == "Bash,Read"
+    assert argv[argv.index("--allowedTools") + 1 :][:2] == ["Read", "Bash(git diff *)"]
+    assert argv[argv.index("--max-budget-usd") + 1] == "2.5"
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == {"type": "object"}
+
+
+def test_explicit_tool_list_is_offered_separately_from_permission_rules(fake_cli, log, tmp_path):
+    make_executor(fake_cli).execute(request(tmp_path, tools=["Read", "Grep", "Glob"], allowed_tools=["Read(./**)"]))
+    argv = recorded(log)["argv"]
+    assert argv[argv.index("--tools") + 1] == "Read,Grep,Glob"  # Grep/Glob offered...
+    assert argv[argv.index("--allowedTools") + 1 :][:1] == ["Read(./**)"]  # ...but only governed by the scoped Read rule
+    make_executor(fake_cli).execute(request(tmp_path, tools=[], allowed_tools=[]))
+    assert recorded(log)["argv"][recorded(log)["argv"].index("--tools") + 1] == ""  # no tools at all
+
+
+def test_tier_effort_and_model_pin_resolution(fake_cli, log, tmp_path):
+    ex = make_executor(fake_cli)
+    deep = ex.execute(request(tmp_path, tier=Tier.DEEP, effort=Effort.MAX))
+    assert (deep.model, deep.effort) == ("opus", "max")
+    pinned = ex.execute(request(tmp_path, tier=Tier.ECONOMY, model_override="sonnet"))
+    assert (pinned.model, pinned.effort) == ("sonnet", "low")
+
+
+def test_model_outside_allowed_models_is_a_config_error_before_any_process_runs(fake_cli, log, tmp_path):
+    ex = ClaudeCodeExecutor(
+        ClaudeConfig(executable=str(fake_cli)),
+        RoutingConfig(allowed_models=["haiku", "sonnet", "opus"]),
+    )
+    with pytest.raises(ConfigError, match="allowed_models"):
+        ex.execute(request(tmp_path, model_override="mystery"))
+    assert not log.exists()
+
+
+# --------------------------------------------------------- env / secrets
+
+
+def test_child_env_strips_api_keys_and_secret_looking_vars_by_default(fake_cli, log, tmp_path):
+    env = {"ANTHROPIC_API_KEY": "sk-ant-x", "GITHUB_TOKEN": "g", "AWS_SECRET_ACCESS_KEY": "a",
+           "CLAUDE_CODE_OAUTH_TOKEN": "oauth", "HTTPS_PROXY": "http://p"}  # fmt: skip
+    make_executor(fake_cli, environ=env).execute(request(tmp_path))
+    child = recorded(log)["env"]
+    for stripped in ("ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"):
+        assert stripped not in child
+    assert child["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth" and child["HTTPS_PROXY"] == "http://p"
+    assert child["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+
+
+def test_api_key_auth_mode_keeps_only_the_anthropic_key(fake_cli, log, tmp_path):
+    env = {"ANTHROPIC_API_KEY": "sk-ant-x", "GITHUB_TOKEN": "g"}
+    make_executor(fake_cli, auth="api_key", environ=env).execute(request(tmp_path))
+    child = recorded(log)["env"]
+    assert child["ANTHROPIC_API_KEY"] == "sk-ant-x" and "GITHUB_TOKEN" not in child
+
+
+# ------------------------------------------------------------------ failures
+
+
+def test_nonzero_exit_is_a_failed_agent_execution_with_redacted_output(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="EXIT2"))
+    assert result.status is RunStatus.FAILED and result.exit_code == 2
+    assert result.failure_class is FailureClass.AGENT_EXECUTION
+    assert "abcdefghijklmnop" not in result.stderr and "abcdefghijklmnop" not in (result.error_message or "")
+
+
+def test_rejected_model_is_a_configuration_error_even_though_subtype_says_success(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="MODEL404"))
+    assert result.status is RunStatus.FAILED and result.failure_class is FailureClass.CONFIGURATION
+    assert not result.failure_class.retryable
+
+
+def test_usage_limit_is_its_own_non_retryable_class(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="LIMIT"))
+    assert result.failure_class is FailureClass.USAGE_LIMIT and "Resets at 5pm" in result.error_message
+
+
+def test_budget_cap_is_an_agent_execution_failure(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="BUDGET"))
+    assert result.failure_class is FailureClass.AGENT_EXECUTION and "error_max_budget_usd" in result.error_message
+
+
+def test_unparseable_output_is_a_failure_not_a_crash(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="GARBAGE"))
+    assert result.status is RunStatus.FAILED and "not a JSON object" in result.error_message
+
+
+def test_missing_structured_output_keeps_result_text_for_the_agent_layer(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="TEXTJSON"))
+    assert result.ok and result.structured_output is None and json.loads(result.result_text) == {"a": 1}
+
+
+def test_timeout_kills_the_child_and_reports_timeout(fake_cli, log, tmp_path):
+    started = time.monotonic()
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="SLEEP", timeout_seconds=1))
+    assert time.monotonic() - started < 15
+    assert result.status is RunStatus.TIMED_OUT and result.failure_class is FailureClass.TIMEOUT
+    assert not result.failure_class.retryable
+    with pytest.raises(ProcessLookupError):
+        os.kill(recorded(log)["pid"], 0)
+
+
+def test_interruption_kills_the_child_and_propagates(fake_cli, log, tmp_path):
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    signal.setitimer(signal.ITIMER_REAL, 1.0)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            make_executor(fake_cli).execute(request(tmp_path, prompt="SLEEP", timeout_seconds=60))
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(recorded(log)["pid"], 0)
+
+
+# ----------------------------------------------------------------- discovery
+
+
+def test_missing_cli_is_an_actionable_config_error(tmp_path):
+    ex = ClaudeCodeExecutor(ClaudeConfig(executable="definitely-not-installed-claude"), RoutingConfig())
+    with pytest.raises(ConfigError, match="not found on PATH"):
+        ex.discover()
+
+
+def test_cli_without_isolation_flags_is_refused(fake_cli, log, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_FLAGS", "--print --output-format --permission-mode --allowedTools")
+    with pytest.raises(ConfigError, match=r"--strict-mcp-config|--setting-sources"):
+        make_executor(fake_cli).discover()
+
+
+def test_optional_flags_degrade_gracefully_when_the_cli_lacks_them(fake_cli, log, tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "FAKE_FLAGS",
+        "--print --output-format --permission-mode --allowedTools --setting-sources --strict-mcp-config --no-session-persistence",
+    )
+    result = make_executor(fake_cli).execute(request(tmp_path))
+    argv = recorded(log)["argv"]
+    assert result.ok and result.effort is None and result.model is None
+    for flag in ("--effort", "--model", "--max-budget-usd", "--json-schema", "--tools"):
+        assert flag not in argv
+
+
+def test_discovery_reads_version_and_caches(fake_cli):
+    ex = make_executor(fake_cli)
+    caps = ex.discover()
+    assert caps.version.startswith("9.9.9") and caps.has("--effort")
+    assert ex.discover() is caps

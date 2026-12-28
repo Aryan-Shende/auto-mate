@@ -1,0 +1,76 @@
+# Loop Engineering global configuration (written by `loop-engineering init`).
+#
+# Layering, later wins: this file < repo .loop-engineering.yaml (committed HEAD,
+# verification/context keys only) < projects/<slug>/config.yaml.
+# Every value below is the built-in default; delete what you do not change.
+
+claude:
+  executable: claude
+  auth: subscription          # subscription = use the `claude` login; api_key = keep ANTHROPIC_API_KEY
+  timeout_seconds: 1800       # per Claude invocation
+  max_budget_usd: 5.0         # per invocation; an API-equivalent estimate on a subscription
+
+routing:
+  # The orchestrator picks an abstract tier; only these aliases touch the CLI.
+  tiers:
+    economy: {model: haiku, effort: low}
+    standard: {model: sonnet, effort: medium}
+    deep: {model: opus, effort: high}
+  allowed_models: []          # empty = any alias; otherwise tiers must use these
+  max_tier: deep              # routing never escalates above this
+  planner_floor: standard
+
+loop:
+  max_iterations: 5
+  max_concurrent_tasks: 3     # active tasks across this platform home
+  task_budget_usd: 25.0       # estimated spend across all invocations of one task
+
+isolation:
+  mode: worktree
+  require_clean_source: true  # refuse to start if the source checkout has uncommitted changes
+
+verification:
+  timeout_seconds: 900
+  # The platform never guesses how a repo is tested. Configure checks per project
+  # (see examples/python.yaml). Each command is an argv list, never a shell string.
+  checks: []
+  env_allowlist: [PATH, HOME, USER, LOGNAME, LANG, LC_ALL, TMPDIR, TERM, SHELL, TZ]
+  env_extra: []               # extra variable names to pass through to check commands
+
+evaluation:
+  weights:
+    acceptance_criteria: 30
+    automated_tests: 25
+    regression_safety: 20
+    code_quality: 15
+    documentation: 10
+  pass_threshold: 80
+  gates:                      # a failed gate blocks approval whatever the score is
+    all_required_checks_pass: true
+    non_empty_diff: true
+    no_critical_findings: true
+    all_criteria_met: true
+
+permissions:
+  # Tool allow-lists per role. Roles run with --permission-mode dontAsk, so anything
+  # not listed is denied. planner/verifier must stay read-only; the platform rejects
+  # write tools and non-read-only git commands for them.
+  planner:
+    allowed_tools: [Read, Grep, Glob]
+  implementer:
+    allowed_tools: [Read, Edit, Write, Grep, Glob]
+    allowed_bash: []          # extra patterns, e.g. "Bash(uv run pytest *)"; configured checks are added automatically
+  verifier:
+    allowed_tools: [Read, Grep, Glob]
+
+logging:
+  level: INFO
+  json_format: true
+
+storage:
+  runtime_root: null          # default: <home>/projects/<slug>/runtime
+  worktree_root: null         # default: <home>/projects/<slug>/worktrees
+
+context:
+  max_bytes: 8192             # cap on notes.md + history.md injected into prompts
+  hints: []

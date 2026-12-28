@@ -1,0 +1,12 @@
+# Example per-repository configuration for a Node project (commit as .loop-engineering.yaml).
+# Worktrees start without node_modules, so install first; checks run in order.
+verification:
+  timeout_seconds: 1200
+  checks:
+    - {name: install, kind: build, command: [npm, ci]}
+    - {name: tests, kind: test, command: [npm, test, --silent]}
+    - {name: lint, kind: lint, command: [npm, run, lint], required: false}
+
+context:
+  hints:
+    - "TypeScript sources in src/, tests next to them as *.test.ts."
