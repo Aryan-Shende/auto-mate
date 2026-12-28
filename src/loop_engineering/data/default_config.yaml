@@ -74,3 +74,13 @@ storage:
 context:
   max_bytes: 8192             # cap on notes.md + history.md injected into prompts
   hints: []
+
+# Optional: mirror tickets (`loop-engineering ticket publish`) into Plane. Platform-owned: not accepted from a
+# repo-committed .loop-engineering.yaml. The API key is read from the environment variable below, never from a file.
+# integrations:
+#   plane:
+#     base_url: https://api.plane.so    # self-hosted: https://plane.your-company.com
+#     workspace_slug: my-workspace
+#     project_id: 00000000-0000-0000-0000-000000000000
+#     api_key_env: PLANE_API_KEY
+#     timeout_seconds: 30

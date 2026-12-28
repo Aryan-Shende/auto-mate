@@ -38,6 +38,9 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 | `verification.py` / `evaluation.py` | Run checks / score + gate + feedback | Deterministic results stay separate from AI judgement |
 | `store.py` + `state.py` | Persistence; legal transitions | `transition()` validates and persists atomically |
 | `git.py` | Worktree isolation and inspection | Never touches the user's checkout |
+| `tickets.py` | Validated ticket model, per-project file store, derived status | The only way a human interview enters the loop; criteria it carries are binding |
+| `plane.py` | Plane work-item client (stdlib `urllib`) and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
+| `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call |
 
 ## State machine
 
@@ -80,6 +83,29 @@ are resumable; exhausting the iteration budget is not.
    config is read from `HEAD`, so neither an agent nor uncommitted edits can change what "passing" means, and it
    can only set verification keys.
 
+## Tickets: from conversation to loop
+
+```
+/ask-to-develop-a-feature  (user's interactive Claude Code session: interview, draft, human confirmation)
+        │  JSON on stdin
+        ▼
+loop-engineering ticket create  ── validates (TicketDraft) ──► projects/<slug>/tickets/<id>.json
+        │                                                          │ optional, human-confirmed
+        │                                                          ▼
+        │                                                   ticket publish ──► Plane work item
+        ▼
+loop-engineering run --ticket <id>  ──►  Task(ticket_id, description, binding criteria)  ──►  the loop (unchanged)
+```
+
+The orchestrator stays ticket-agnostic: the CLI loads the ticket and passes description, criteria and the link;
+`Task.ticket_id` is the only addition to the loop's data model (added to existing databases by an additive,
+idempotent migration). A ticket's status is derived from its tasks, never stored.
+
+Trust boundaries: the skill is manual-only (`disable-model-invocation`), cannot edit files, and pre-approves only
+local commands; `run` and `publish --yes` keep Claude Code's own permission prompt in addition to the skill's
+explicit question. Ticket text reaches the loop's prompts inside the same fenced untrusted-data markers as any
+other task text. `integrations.*` is platform-owned config, rejected from repository files.
+
 ## Concurrency and recovery
 
 - Each task holds an `flock` for its lifetime. "Task has a live process" means "its lock is held", which the OS
@@ -100,7 +126,7 @@ These are deliberately the *only* seams; nothing speculative was built.
 | B: plan steps as subtasks | `Plan.steps` already carry files + complexity | A `subtasks` table and per-step invocations; `route_implementer` already accepts a plan, so a per-step caller is a small change |
 | C: parallel workers | `git.create_worktree`, per-task locks, per-project git lock, `max_concurrent_tasks` | Per-worker branches off an integration branch, `git merge-tree` conflict detection, dependency ordering. Never share a worktree |
 | D: advanced evaluation | `Evaluation.score_sources` separates deterministic from AI; `evaluate()` is pure | Benchmark datasets under `projects/<slug>/`, security-check kinds, score history from `FinalResult` |
-| E: integrations | One choke point for state changes: `Store.transition()` | An event hook there (GitHub/Slack/issue trackers); the approval step is already a distinct, human-owned operation |
+| E: integrations | Plane publish exists (`plane.py`, human-confirmed, idempotent via `external_id`); one choke point for state changes: `Store.transition()` | Extract a tracker interface when a *second* tracker is needed; sync status back from `Store.transition()`; the approval step is already a distinct, human-owned operation |
 | F: dashboard | Everything is in SQLite + JSON files with stable schemas (`models.py`) | A read-only viewer over the same files; no server needed in the platform |
 
 ## Verified facts about Claude Code 2.1.220 that the design relies on

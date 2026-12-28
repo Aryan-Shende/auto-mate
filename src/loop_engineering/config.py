@@ -10,6 +10,7 @@ from __future__ import annotations
 from importlib import resources
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 import yaml
 from pydantic import Field, ValidationError, field_validator, model_validator
@@ -205,6 +206,34 @@ class ContextConfig(Model):
     hints: list[str] = Field(default_factory=list)
 
 
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class PlaneConfig(Model):
+    """Where tickets are mirrored. Platform-owned: a repo-committed file cannot set it (that would let a
+    repo redirect your tickets, and your API key header, to a host of its choosing)."""
+
+    base_url: str = "https://api.plane.so"  # self-hosted: your own domain
+    workspace_slug: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    project_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    api_key_env: str = Field(default="PLANE_API_KEY", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")  # the key itself is never in a file
+    timeout_seconds: int = Field(default=30, ge=1, le=300)
+
+    @field_validator("base_url")
+    @classmethod
+    def _safe_url(cls, v: str) -> str:
+        url = urlparse(v)
+        if url.scheme not in ("http", "https") or not url.hostname:
+            raise ValueError("base_url must be a full http(s) URL such as https://api.plane.so")
+        if url.scheme == "http" and url.hostname not in _LOCAL_HOSTS:
+            raise ValueError("base_url must use https (the API key travels in a header); plain http is only allowed for localhost")
+        return v.rstrip("/")
+
+
+class IntegrationsConfig(Model):
+    plane: PlaneConfig | None = None
+
+
 class Config(Model):
     claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
@@ -216,6 +245,7 @@ class Config(Model):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     context: ContextConfig = Field(default_factory=ContextConfig)
+    integrations: IntegrationsConfig = Field(default_factory=IntegrationsConfig)
 
     def validate_runnable(self) -> None:
         """Extra checks that only matter when a task is about to start."""

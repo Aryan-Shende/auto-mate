@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import functools
+import json
 import re
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, TypeVar
@@ -23,7 +25,10 @@ from loop_engineering.models import Task, TaskStatus
 from loop_engineering.orchestrator import Orchestrator
 from loop_engineering.session import Session, open_session
 from loop_engineering.smoke import run_smoke
+from loop_engineering.plane import PlaneClient, publish
+from loop_engineering.skills import install_skill
 from loop_engineering.store import Store
+from loop_engineering.tickets import TicketDraft, TicketStore, parse_draft, ticket_status
 
 app = typer.Typer(
     help="Loop Engineering: a plan -> implement -> verify -> evaluate loop driven by Claude Code, with a human approval gate.",
@@ -32,8 +37,10 @@ app = typer.Typer(
 )
 task_app = typer.Typer(help="Inspect tasks.", no_args_is_help=True)
 project_app = typer.Typer(help="Manage registered projects (one per git repository).", no_args_is_help=True)
+ticket_app = typer.Typer(help="Tickets: validated feature/bug requests the loop can run (see /ask-to-develop-a-feature).", no_args_is_help=True)
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
+app.add_typer(ticket_app, name="ticket")
 
 RepoOpt = Annotated[Path | None, typer.Option("--repo", "-r", help="Path inside the target git repository (default: current directory).")]
 YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")]
@@ -88,29 +95,47 @@ def _open(ctx: typer.Context, repo: Path | None) -> Session:
     return session
 
 
-def _open_for_task(ctx: typer.Context, task_id: str, repo: Path | None) -> Session:
-    """Find the project that owns ``task_id``: the given/current repo first, then every project."""
+def _find_session(ctx: typer.Context, repo: Path | None, has: Callable[[Project], bool], missing: str) -> Session:
+    """Open the project that owns something: the given/current repo first, then every registered project."""
     home = _home(ctx)
     try:
-        session = open_session(home, repo or Path.cwd(), register=False)
-        try:
-            session.store.get_task(task_id)
-            return session
-        except NotFoundError:
-            session.close()
+        session: Session | None = open_session(home, repo or Path.cwd(), register=False)
     except LoopEngineeringError:
         if repo is not None:
             raise
+        session = None
+    if session is not None:
+        if has(session.project):
+            return session
+        session.close()
     for project in home.projects():
+        if has(project):
+            return open_session(home, project.repo_path, register=False)
+    raise NotFoundError(missing)
+
+
+def _has_task(task_id: str) -> Callable[[Project], bool]:
+    def has(project: Project) -> bool:
+        if not project.db_path.exists():
+            return False
         store = Store(project.db_path)
         try:
             store.get_task(task_id)
+            return True
         except NotFoundError:
-            continue
+            return False
         finally:
             store.close()
-        return open_session(home, project.repo_path, register=False)
-    raise NotFoundError(f"no task {task_id!r} found in any project; see `loop-engineering history --all-projects`")
+
+    return has
+
+
+def _open_for_task(ctx: typer.Context, task_id: str, repo: Path | None) -> Session:
+    return _find_session(ctx, repo, _has_task(task_id), f"no task {task_id!r} found in any project; see `loop-engineering history --all-projects`")
+
+
+def _open_for_ticket(ctx: typer.Context, ticket_id: str, repo: Path | None) -> Session:
+    return _find_session(ctx, repo, lambda p: TicketStore(p.tickets_dir).exists(ticket_id), f"no ticket {ticket_id!r} found in any project")
 
 
 def _orchestrator(session: Session) -> Orchestrator:
@@ -206,7 +231,8 @@ def doctor(ctx: typer.Context, repo: RepoOpt = None) -> None:
 @guarded
 def run(
     ctx: typer.Context,
-    task: Annotated[str, typer.Option("--task", "-t", help="What to build or fix, in plain language.")],
+    task: Annotated[str | None, typer.Option("--task", "-t", help="What to build or fix, in plain language.")] = None,
+    ticket: Annotated[str | None, typer.Option("--ticket", help="Run a ticket from `ticket create`: its acceptance criteria are binding. Replaces --task/--criterion.")] = None,
     repo: RepoOpt = None,
     criterion: Annotated[list[str] | None, typer.Option("--criterion", "-c", help="An acceptance criterion (repeatable). If none: the planner proposes some and you confirm.")] = None,
     yes: YesOpt = False,
@@ -215,10 +241,20 @@ def run(
     effort: Annotated[str | None, typer.Option(help="Pin an effort level: low, medium, high, xhigh, max.")] = None,
 ) -> None:
     """Start an engineering task in an isolated git worktree and run the loop until it needs you."""
+    if ticket and (task or criterion):
+        raise ConfigError("--ticket supplies the description and acceptance criteria; drop --task/--criterion (edit the ticket instead)")
+    if not ticket and not task:
+        raise ConfigError("give --task TEXT, or --ticket ID for a ticket made with /ask-to-develop-a-feature")
     session = _open(ctx, repo)
+    description, criteria, ticket_id = task or "", criterion or [], None
+    if ticket:  # only this project's tickets: `run` changes this repository, so it never guesses another one
+        found = TicketStore(session.project.tickets_dir).get(ticket)
+        description, criteria, ticket_id = found.task_description(), found.acceptance_criteria, found.ticket_id
     orch = _orchestrator(session)
-    created = orch.create_task(task, criterion or [], max_iterations=max_iterations, pinned_model=model, pinned_effort=effort)
+    created = orch.create_task(description, criteria, max_iterations=max_iterations, pinned_model=model, pinned_effort=effort, ticket_id=ticket_id)
     typer.echo(f"Task {created.task_id} on branch {created.branch}\nWorktree: {created.worktree_path}")
+    if ticket_id:
+        typer.echo(f"Ticket: {ticket_id} ({len(criteria)} binding acceptance criteria)")
     try:
         finished = orch.run(created.task_id, _confirm_criteria(yes))
     except KeyboardInterrupt:
@@ -240,6 +276,8 @@ def task_show(ctx: typer.Context, task_id: str, repo: RepoOpt = None) -> None:
     for c in t.acceptance_criteria:
         typer.echo(f"    - {c}")
     typer.echo(f"  branch {t.branch}  base {t.base_sha}\n  worktree {t.worktree_path}")
+    if t.ticket_id:
+        typer.echo(f"  ticket: {t.ticket_id}")
     typer.echo(f"  iteration {t.current_iteration}/{t.maximum_iterations}  approval: {t.approval_status.value}  created {_when(t.created_at)}")
     if t.failure_reason:
         typer.echo(f"  {t.failure_class}: {t.failure_reason}")
@@ -419,6 +457,116 @@ def smoke_test(ctx: typer.Context) -> None:
     result = run_smoke(make_executor(cfg))
     typer.secho("Claude Code integration works.", fg=typer.colors.GREEN, bold=True)
     typer.echo(f"  model={result.model} effort={result.effort} cost~${result.cost_usd or 0:.4f} time={result.duration_seconds:.1f}s")
+
+
+# ------------------------------------------------------------------- tickets
+
+
+@ticket_app.command("schema")
+def ticket_schema() -> None:
+    """Print the JSON Schema of a ticket: exactly what `ticket create` accepts."""
+    typer.echo(json.dumps(TicketDraft.model_json_schema(), indent=2))
+
+
+@ticket_app.command("create")
+@guarded
+def ticket_create(
+    ctx: typer.Context, repo: RepoOpt = None,
+    file: Annotated[Path | None, typer.Option("--file", "-f", help="Ticket JSON file (default: read stdin).")] = None,
+) -> None:
+    """Validate a ticket (JSON on stdin or --file) and save it in the current project. Nothing is run or sent anywhere."""
+    try:
+        raw = file.read_text() if file else sys.stdin.read()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {file}: {exc}") from exc
+    if not raw.strip():
+        raise ConfigError("no ticket JSON received: pipe it on stdin or pass --file (see `loop-engineering ticket schema`)")
+    draft = parse_draft(raw)  # validated before anything is registered or written
+    session = _open(ctx, repo)
+    ticket = TicketStore(session.project.tickets_dir).create(draft)
+    typer.secho(f"Created ticket {ticket.ticket_id} ({ticket.kind}, {len(ticket.acceptance_criteria)} acceptance criteria) in project {session.project.slug}", fg=typer.colors.GREEN)
+    typer.echo(f"  run it:   loop-engineering run --ticket {ticket.ticket_id}\n  mirror:   loop-engineering ticket publish {ticket.ticket_id} --dry-run")
+
+
+@ticket_app.command("list")
+@guarded
+def ticket_list(ctx: typer.Context, repo: RepoOpt = None) -> None:
+    """List this project's tickets, newest first, with their derived status."""
+    session = open_session(_home(ctx), repo or Path.cwd(), register=False)
+    tickets = TicketStore(session.project.tickets_dir).list()
+    if not tickets:
+        typer.echo("No tickets yet. Create one with /ask-to-develop-a-feature in Claude Code, or `loop-engineering ticket create`.")
+        return
+    typer.echo(_table(["ticket", "kind", "priority", "status", "plane", "title"], [
+        [t.ticket_id, t.kind, t.priority, ticket_status(session.store.tasks_for_ticket(t.ticket_id)),
+         next((f"#{r.sequence_id}" if r.sequence_id else "yes" for r in t.external if r.system == "plane"), "-"), t.title[:60]]
+        for t in tickets
+    ]))  # fmt: skip
+
+
+@ticket_app.command("show")
+@guarded
+def ticket_show(ctx: typer.Context, ticket_id: str, repo: RepoOpt = None) -> None:
+    """Show a ticket and the tasks that ran it."""
+    session = _open_for_ticket(ctx, ticket_id, repo)
+    t = TicketStore(session.project.tickets_dir).get(ticket_id)
+    tasks = session.store.tasks_for_ticket(ticket_id)
+    typer.echo(f"{t.ticket_id}  [{ticket_status(tasks)}]  {t.kind}, priority {t.priority}\n  {t.title}\n\n{t.summary}")
+    if t.kind == "bug":
+        typer.echo("\nSteps to reproduce:\n" + "\n".join(f"  {n}. {s}" for n, s in enumerate(t.repro_steps, 1)))
+        typer.echo(f"Expected: {t.expected_behavior}\nActual:   {t.actual_behavior}")
+    for heading, items in (("Acceptance criteria (binding)", t.acceptance_criteria), ("Constraints", t.constraints), ("Out of scope", t.out_of_scope), ("Affected areas", t.affected_areas)):
+        if items:
+            typer.echo(f"\n{heading}:\n" + "\n".join(f"  - {i}" for i in items))
+    for ref in t.external:
+        typer.echo(f"\nPublished to {ref.system}: work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else "") + f" on {_when(ref.published_at)}")
+    if tasks:
+        typer.echo("\nTasks:\n" + _table(["task", "status", "iterations", "created"], [[x.task_id, _status(x.status), f"{x.current_iteration}/{x.maximum_iterations}", _when(x.created_at)] for x in tasks]))
+
+
+@ticket_app.command("publish")
+@guarded
+def ticket_publish(
+    ctx: typer.Context, ticket_id: str, repo: RepoOpt = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would be created and where; send nothing.")] = False,
+    yes: YesOpt = False,
+) -> None:
+    """Create a Plane work item from a ticket (once). Sends the ticket text to Plane, so it asks first."""
+    session = _open_for_ticket(ctx, ticket_id, repo)
+    plane_cfg = session.cfg.integrations.plane
+    if plane_cfg is None:
+        raise ConfigError("Plane is not configured. Add integrations.plane (base_url, workspace_slug, project_id) to ~/.loop-engineering/config.yaml "
+                          "or the project's config.yaml; see docs/configuration.md. A repository's own config file cannot set it.")  # fmt: skip
+    store = TicketStore(session.project.tickets_dir)
+    ticket = store.get(ticket_id)
+    client = PlaneClient(plane_cfg)
+    if any(r.system == "plane" for r in ticket.external):
+        raise ConfigError(f"ticket {ticket_id} was already published to Plane; refusing to create a duplicate")
+    typer.echo(f"Would create a Plane work item:\n  where:    {plane_cfg.base_url}  workspace {plane_cfg.workspace_slug}  project {plane_cfg.project_id}")
+    typer.echo(f"  title:    {ticket.title}\n  priority: {ticket.priority}\n  content:  summary, {len(ticket.acceptance_criteria)} acceptance criteria"
+               + (", reproduction" if ticket.kind == "bug" else "") + f"\n  api key:  ${plane_cfg.api_key_env} is {'set' if client.api_key_present() else 'NOT set'}")  # fmt: skip
+    if dry_run:
+        typer.echo("Dry run: nothing was sent.")
+        return
+    if not yes and not typer.confirm("Send this ticket to Plane?", default=False):
+        typer.echo("Not published.")
+        raise typer.Exit(1)
+    ref = publish(store, client, ticket_id)
+    typer.secho(f"Published: Plane work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else ""), fg=typer.colors.GREEN)
+
+
+@app.command("install-skill")
+@guarded
+def install_skill_cmd(
+    skills_dir: Annotated[Path | None, typer.Option("--dir", help="Skills directory (default: ~/.claude/skills, available in every repo).")] = None,
+    force: Annotated[bool, typer.Option("--force", help="Overwrite a differing existing SKILL.md.")] = False,
+) -> None:
+    """Install the /ask-to-develop-a-feature slash command for Claude Code."""
+    done = install_skill(skills_dir, force=force)
+    typer.echo(f"Skill {done.status}: {done.path}")
+    typer.echo("Open Claude Code in your repository and type /ask-to-develop-a-feature")
+    if shutil.which("loop-engineering") is None:
+        typer.secho("warning: `loop-engineering` is not on your PATH, so the skill cannot call it. Install it with `uv tool install .` from this repository.", fg=typer.colors.YELLOW)
 
 
 # ------------------------------------------------------------------ projects

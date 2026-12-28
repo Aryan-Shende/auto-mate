@@ -105,7 +105,8 @@ def render_final_report(
     out = [f"# Engineering report: {task.task_id}", ""]
     out += [f"- Status: **{task.status.value}**" + (f" ({task.failure_class}: {task.failure_reason})" if task.failure_reason and task.status is TaskStatus.FAILED else ""),
             f"- Repository: `{task.repository_path}`", f"- Branch: `{task.branch}` (base `{task.base_sha}`)",
-            f"- Iterations: {task.current_iteration} of {task.maximum_iterations}", ""]  # fmt: skip
+            f"- Iterations: {task.current_iteration} of {task.maximum_iterations}",
+            *([f"- Ticket: {task.ticket_id}"] if task.ticket_id else []), ""]  # fmt: skip
 
     out += ["## Original requirement", "", task.task_description, "", "Acceptance criteria:"]
     out += [f"- {c}" for c in task.acceptance_criteria] or ["- (none)"]

@@ -83,7 +83,7 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | --- | --- |
 | `init` | Create the platform home and default config |
 | `doctor [--repo PATH]` | Check prerequisites; warns about API-key env vars, dirty tree, missing check executables |
-| `run --task T [-c C]... [--repo PATH] [--yes] [--max-iterations N] [--model M] [--effort E]` | Start a task and run the loop until it needs you |
+| `run --task T [-c C]...` or `run --ticket ID`, plus `[--repo PATH] [--yes] [--max-iterations N] [--model M] [--effort E]` | Start a task and run the loop until it needs you |
 | `history [--all-projects]` | Tasks, newest first (current project by default) |
 | `task show ID` / `task iteration ID N` | State timeline, iterations, agent invocations (tier/model/effort/cost) / one iteration in detail |
 | `report ID` | The final engineering report (`runtime/tasks/ID/final-report.md`) |
@@ -94,9 +94,75 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | `clean ID [--force]` | Remove the worktree; never drops a branch holding commits; `--force` discards uncommitted work |
 | `project list\|show\|remove` | Manage registered projects; `remove --purge` asks before deleting data |
 | `smoke-test` | Optional live check of the real Claude Code integration (one cheap call) |
+| `install-skill [--dir D] [--force]` | Install the `/ask-to-develop-a-feature` slash command for Claude Code |
+| `ticket schema` / `create` / `list` / `show ID` | The ticket format; save a validated ticket (JSON on stdin or `--file`); list with derived status; show with its tasks |
+| `ticket publish ID [--dry-run] [--yes]` | Create a Plane work item from a ticket, once, after confirmation |
 
 Commands that take a task id find the owning project automatically, so they work from any directory.
 Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interrupted.
+
+## Tickets and `/ask-to-develop-a-feature`
+
+Instead of writing `--task` and `-c` flags by hand, let Claude interview you and hand the result to the loop.
+
+```bash
+uv tool install .               # puts `loop-engineering` on your PATH (the skill calls it)
+loop-engineering install-skill  # copies the skill to ~/.claude/skills: available in every repo
+```
+
+Then, in Claude Code inside the repository (the skill is manual-only; Claude never starts it by itself):
+
+```
+/ask-to-develop-a-feature add rate limiting to the public API
+```
+
+1. **Interview.** It reads the repo (read-only), then asks rounds of 3 to 5 questions: for a feature the problem,
+   desired behaviour, edge cases, out-of-scope, constraints and how we will know it is done; for a bug the exact
+   reproduction, expected vs actual, and a regression-test criterion. It pushes back on vague criteria ("how would a
+   test check that?") and never invents requirements.
+2. **Draft and confirm.** You see the whole ticket and nothing is saved until you confirm it.
+3. **Save.** `loop-engineering ticket create` validates it (a bug must have reproduction steps, every ticket needs
+   testable acceptance criteria) and stores it under the project's own `tickets/` directory.
+4. **Mirror to Plane (optional).** Only if you configured it, and only after you say yes (see below).
+5. **Hand off.** It asks "run it now?". On yes it runs `loop-engineering run --ticket ID`. The ticket's acceptance
+   criteria become the task's **binding** criteria (the planner cannot replace them), the ticket title becomes the
+   commit subject if you later approve with a commit, and the ticket's status is derived from its tasks
+   (`open`, `in progress`, `awaiting approval`, `done`), so the two cannot disagree.
+
+The skill never writes or runs code itself. It pre-approves only local, harmless commands (`ticket create/list/show`,
+`ticket publish --dry-run`, read-only git). Starting a run and publishing to Plane keep their normal Claude Code
+permission prompt, on top of the question the skill asks you.
+
+```bash
+loop-engineering ticket list                       # tickets and their derived status
+loop-engineering ticket show tkt-20261228-101010-ab12
+loop-engineering run --ticket tkt-20261228-101010-ab12
+```
+
+### Plane (optional)
+
+Add this to `~/.loop-engineering/config.yaml` or the project's `config.yaml` (a repository's own
+`.loop-engineering.yaml` is **not** allowed to set it) and export your key:
+
+```yaml
+integrations:
+  plane:
+    base_url: https://api.plane.so      # self-hosted: https://plane.your-company.com (https required)
+    workspace_slug: my-workspace
+    project_id: 00000000-0000-0000-0000-000000000000
+    api_key_env: PLANE_API_KEY          # the NAME of the variable; the key itself is never stored in a file
+```
+
+```bash
+export PLANE_API_KEY=...                           # Plane: Profile Settings > Personal Access Tokens
+loop-engineering doctor --repo .                   # read-only check that the key, workspace and project work
+loop-engineering ticket publish TKT --dry-run      # shows exactly what would be sent and where
+loop-engineering ticket publish TKT                # asks, then creates the work item (once)
+```
+
+Publishing sends the ticket text to Plane, so it always asks first, never runs twice for the same ticket (a
+`plane` reference is stored on it and `external_id` is set to the ticket id), does not follow redirects (so the key
+cannot be forwarded to another host), and never prints the key. Nothing syncs back from Plane.
 
 ## Safety model
 
@@ -133,6 +199,7 @@ Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interru
     loop.db                       SQLite (tasks, iterations, executions, verification results, transitions)
     config.yaml                   private per-project overrides
     context/notes.md              your notes, injected into prompts (capped at 8 KB)
+    tickets/<ticket-id>.json      validated feature/bug tickets (see above)
     worktrees/<task-id>/          isolated checkouts
     runtime/tasks/<task-id>/      task.json, plan.json, iterations/iteration-N/*, final-report.md
 ```
@@ -140,7 +207,7 @@ Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interru
 ## Development
 
 ```bash
-uv run pytest            # ~190 tests, no Claude subscription or network needed
+uv run pytest            # ~280 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint
 loop-engineering smoke-test   # optional, uses a little real quota
@@ -160,3 +227,10 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
 - The verifier reviews statically; test results come from the platform's own check runs.
 - `.loop-engineering.yaml` commands run on your machine like your test suite does; review them like code.
 - POSIX only.
+- **Plane:** verified against one self-hosted instance (a read-only `doctor` check, then one real publish read back from
+  Plane: name, priority, `external_id` and the HTML description were all stored as sent). The automated tests use a local
+  fake server built from Plane's published API docs; other Plane versions are untested. Run `loop-engineering doctor`
+  and `ticket publish --dry-run` before your first publish.
+- The interview runs in *your* Claude Code session, so it uses that session's model and quota, not the platform's
+  routing. Its quality depends on that model and on how much you answer; the ticket validation only checks structure.
+- Nothing is synced back to Plane (status, approval, branch). Other trackers (GitHub, Jira) are not implemented.

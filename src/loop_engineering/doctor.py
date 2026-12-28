@@ -15,6 +15,7 @@ from loop_engineering.config import load_config
 from loop_engineering.errors import LoopEngineeringError
 from loop_engineering.executors.claude import ClaudeCodeExecutor
 from loop_engineering.home import Home
+from loop_engineering.plane import PlaneClient
 from loop_engineering.session import load_project_config
 from loop_engineering.verification import check_env
 
@@ -78,6 +79,7 @@ def run_doctor(home: Home, repo: Path | None = None) -> list[DoctorResult]:
     elif cfg.claude.auth == "api_key" and "ANTHROPIC_API_KEY" not in os.environ:
         add("api key env", "fail", "claude.auth is api_key but ANTHROPIC_API_KEY is not set")
 
+    effective = cfg  # config that applies to the Plane check: the repo's project config when one is given
     if repo is not None:
         try:
             repo_root, _, repo_cfg = load_project_config(home, repo)
@@ -85,6 +87,7 @@ def run_doctor(home: Home, repo: Path | None = None) -> list[DoctorResult]:
             add("repository", "fail", str(exc))
             return out
         add("repository", "ok", str(repo_root))
+        effective = repo_cfg
         try:
             repo_cfg.validate_runnable()
             add("verification config", "ok", ", ".join(f"{c.name}({c.kind})" for c in repo_cfg.verification.checks))
@@ -96,4 +99,16 @@ def run_doctor(home: Home, repo: Path | None = None) -> list[DoctorResult]:
                 add(f"check '{check.name}'", "warn", f"executable {check.command[0]!r} not found on the restricted PATH; use an absolute path or fix PATH")
         dirty = git.status_lines(repo_root)
         add("working tree", "warn" if dirty else "ok", f"{len(dirty)} uncommitted change(s); tasks refuse to start until committed or stashed" if dirty else "clean")
+
+    plane_cfg = effective.integrations.plane
+    if plane_cfg is not None:
+        client = PlaneClient(plane_cfg)
+        if not client.api_key_present():
+            add("plane", "fail", f"configured, but ${plane_cfg.api_key_env} is not set in the environment")
+        else:
+            try:
+                client.check()  # read-only GET of the project's work items: creates nothing
+                add("plane", "ok", f"{plane_cfg.base_url} workspace {plane_cfg.workspace_slug} project {plane_cfg.project_id} reachable with the configured key")
+            except LoopEngineeringError as exc:
+                add("plane", "fail", str(exc))
     return out

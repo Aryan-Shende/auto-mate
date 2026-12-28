@@ -215,6 +215,7 @@ class Orchestrator:
         max_iterations: int | None = None,
         pinned_model: str | None = None,
         pinned_effort: str | None = None,
+        ticket_id: str | None = None,
     ) -> Task:
         self.cfg.validate_runnable()
         if pinned_model and self.cfg.routing.allowed_models and pinned_model not in self.cfg.routing.allowed_models:
@@ -233,7 +234,7 @@ class Orchestrator:
                 task_id=task_id, repository_path=str(repo), task_description=description,
                 acceptance_criteria=criteria or [], maximum_iterations=max_iterations or self.cfg.loop.max_iterations,
                 base_sha=base_sha, branch=branch, worktree_path=str(worktree),
-                pinned_model=pinned_model, pinned_effort=pinned_effort,
+                pinned_model=pinned_model, pinned_effort=pinned_effort, ticket_id=ticket_id,
             )  # fmt: skip
         except ValidationError as exc:
             raise ConfigError("invalid task: " + "; ".join(e["msg"] for e in exc.errors())) from exc

@@ -97,3 +97,27 @@ Defects found by validation (all fixed, all covered by tests):
    hard-coded its own policy -> controller now consults it. Removed an unused `Evaluation.gates_passed`.
 6. Raw output tail is now always included in feedback (pytest truncates its short-summary assertion line).
 7. Malformed planner/verifier output was mislabelled `implementation`; now `agent_execution`.
+
+## Feature: ticket intake (`/ask-to-develop-a-feature`) and Plane (branch `feat/ticket-intake`)
+
+- `tickets.py`, `plane.py`, `skills.py`, the packaged skill, `ticket ...` / `run --ticket` / `install-skill` commands,
+  `integrations.plane` config, a read-only Plane check in `doctor`, `Task.ticket_id` + migration.
+- Tests: 88 new (280 total). Plane is exercised against a local fake server (`tests/fake_plane.py`).
+
+Verified live against Claude Code 2.1.220:
+- The skill loads as `/ask-to-develop-a-feature`; its pre-approved preflight ran with zero permission denials; it read
+  the repo, asked informed questions with recommendations, wrote nothing and saved no ticket (headless, ~$0.40 on sonnet).
+- `ticket create` -> `run --ticket` ran plan -> implement -> verify -> evaluate to the approval gate (score 98); the code
+  was then checked independently against all four criteria; the plan's criteria were identical to the ticket's.
+- The migration ran on a real database created before the change.
+
+Later verified against a self-hosted Plane instance: a read-only `doctor` check (HTTP 200), then one real `ticket publish`
+of a labelled throwaway ticket, read back from Plane. The name, priority, `external_source`/`external_id` and the escaped
+HTML description were stored as sent, and a second publish was refused locally. Other Plane versions are untested.
+
+Not verified: the interactive `AskUserQuestion` path (headless sessions cannot answer it, so the skill fell back to
+plain-text questions); a retry iteration against the real model.
+
+Decisions: Plane config is platform-owned and https-only (localhost excepted); no redirects are followed; the API key
+comes from an environment variable only; no tracker interface until a second tracker exists; project-scope skill
+install was left out because writing `.claude/` into a target repo would dirty it and block the loop's clean-checkout rule.
