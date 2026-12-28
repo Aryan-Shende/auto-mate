@@ -223,9 +223,10 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
 - The verifier reviews statically; test results come from the platform's own check runs.
 - `.loop-engineering.yaml` commands run on your machine like your test suite does; review them like code.
 - POSIX only.
-- **Plane is tested against a local fake server built from Plane's published API docs, not a live Plane workspace.**
-  Run `loop-engineering doctor` (a read-only call) and `ticket publish --dry-run` first. Plane's `work-items` path and
-  the `X-API-Key` header come from developers.plane.so; if your instance differs, the first real publish will say how.
+- **Plane:** verified against one self-hosted instance (a read-only `doctor` check, then one real publish read back from
+  Plane: name, priority, `external_id` and the HTML description were all stored as sent). The automated tests use a local
+  fake server built from Plane's published API docs; other Plane versions are untested. Run `loop-engineering doctor`
+  and `ticket publish --dry-run` before your first publish.
 - The interview runs in *your* Claude Code session, so it uses that session's model and quota, not the platform's
   routing. Its quality depends on that model and on how much you answer; the ticket validation only checks structure.
 - Nothing is synced back to Plane (status, approval, branch). Other trackers (GitHub, Jira) are not implemented.

@@ -111,8 +111,12 @@ Verified live against Claude Code 2.1.220:
   was then checked independently against all four criteria; the plan's criteria were identical to the ticket's.
 - The migration ran on a real database created before the change.
 
-Not verified: a live Plane workspace (no credentials here); the interactive `AskUserQuestion` path (headless sessions
-cannot answer it, the skill fell back to plain-text questions); a retry iteration against the real model.
+Later verified against a self-hosted Plane instance: a read-only `doctor` check (HTTP 200), then one real `ticket publish`
+of a labelled throwaway ticket, read back from Plane. The name, priority, `external_source`/`external_id` and the escaped
+HTML description were stored as sent, and a second publish was refused locally. Other Plane versions are untested.
+
+Not verified: the interactive `AskUserQuestion` path (headless sessions cannot answer it, so the skill fell back to
+plain-text questions); a retry iteration against the real model.
 
 Decisions: Plane config is platform-owned and https-only (localhost excepted); no redirects are followed; the API key
 comes from an environment variable only; no tracker interface until a second tracker exists; project-scope skill
