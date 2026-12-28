@@ -118,14 +118,14 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | `clean ID [--force]` | Remove the worktree; never drops a branch holding commits; `--force` discards uncommitted work |
 | `project list\|show\|remove` | Manage registered projects; `remove --purge` asks before deleting data |
 | `smoke-test` | Optional live check of the real Claude Code integration (one cheap call) |
-| `install-skill [--dir D] [--force]` | Install the `/ask-to-develop-a-feature` slash command for Claude Code |
+| `install-skill [--dir D] [--force]` | Install the `/build-fix-refactor-chore` slash command for Claude Code |
 | `ticket schema` / `create` / `list` / `show ID` | The ticket format; save a validated ticket (JSON on stdin or `--file`); list with derived status; show with its tasks |
 | `ticket publish ID [--dry-run] [--yes]` | Create a Plane work item from a ticket, once, after confirmation |
 
 Commands that take a task id find the owning project automatically, so they work from any directory.
 Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interrupted.
 
-## Tickets and `/ask-to-develop-a-feature`
+## Tickets and `/build-fix-refactor-chore`
 
 Instead of writing `--task` and `-c` flags by hand, let Claude interview you and hand the result to the loop.
 
@@ -137,7 +137,7 @@ auto-mate install-skill  # copies the skill to ~/.claude/skills: available in ev
 Then, in Claude Code inside the repository (the skill is manual-only; Claude never starts it by itself):
 
 ```
-/ask-to-develop-a-feature add rate limiting to the public API
+/build-fix-refactor-chore add rate limiting to the public API
 ```
 
 1. **Interview.** It reads the repo (read-only), then asks rounds of 3 to 5 questions: for a feature the problem,

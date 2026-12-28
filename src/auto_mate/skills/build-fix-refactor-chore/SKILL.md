@@ -1,5 +1,5 @@
 ---
-name: ask-to-develop-a-feature
+name: build-fix-refactor-chore
 description: Interview me to turn a feature idea or bug report into a validated ticket (optionally mirrored to Plane), then optionally hand it to the Auto-Mate orchestrator.
 argument-hint: "[short description of the feature or bug]"
 disable-model-invocation: true

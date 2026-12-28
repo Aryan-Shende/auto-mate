@@ -39,7 +39,7 @@ app = typer.Typer(
 task_app = typer.Typer(help="Inspect tasks.", no_args_is_help=True)
 project_app = typer.Typer(help="Manage registered projects (one per git repository).", no_args_is_help=True)
 plan_app = typer.Typer(help="Review the investigation of a task and decide: approve, revise or reject. Nothing is implemented before you approve.", no_args_is_help=True)
-ticket_app = typer.Typer(help="Tickets: validated feature/bug requests the loop can run (see /ask-to-develop-a-feature).", no_args_is_help=True)
+ticket_app = typer.Typer(help="Tickets: validated feature/bug requests the loop can run (see /build-fix-refactor-chore).", no_args_is_help=True)
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
 app.add_typer(plan_app, name="plan")
@@ -256,7 +256,7 @@ def run(
     if ticket and (task or criterion):
         raise ConfigError("--ticket supplies the description and acceptance criteria; drop --task/--criterion (edit the ticket instead)")
     if not ticket and not task:
-        raise ConfigError("give --task TEXT, or --ticket ID for a ticket made with /ask-to-develop-a-feature")
+        raise ConfigError("give --task TEXT, or --ticket ID for a ticket made with /build-fix-refactor-chore")
     session = _open(ctx, repo)
     description, criteria, ticket_id = task or "", criterion or [], None
     if ticket:  # only this project's tickets: `run` changes this repository, so it never guesses another one
@@ -575,7 +575,7 @@ def ticket_list(ctx: typer.Context, repo: RepoOpt = None) -> None:
     session = open_session(_home(ctx), repo or Path.cwd(), register=False)
     tickets = TicketStore(session.project.tickets_dir).list()
     if not tickets:
-        typer.echo("No tickets yet. Create one with /ask-to-develop-a-feature in Claude Code, or `auto-mate ticket create`.")
+        typer.echo("No tickets yet. Create one with /build-fix-refactor-chore in Claude Code, or `auto-mate ticket create`.")
         return
     typer.echo(_table(["ticket", "kind", "priority", "status", "plane", "title"], [
         [t.ticket_id, t.kind, t.priority, ticket_status(session.store.tasks_for_ticket(t.ticket_id)),
@@ -641,10 +641,10 @@ def install_skill_cmd(
     skills_dir: Annotated[Path | None, typer.Option("--dir", help="Skills directory (default: ~/.claude/skills, available in every repo).")] = None,
     force: Annotated[bool, typer.Option("--force", help="Overwrite a differing existing SKILL.md.")] = False,
 ) -> None:
-    """Install the /ask-to-develop-a-feature slash command for Claude Code."""
+    """Install the /build-fix-refactor-chore slash command for Claude Code."""
     done = install_skill(skills_dir, force=force)
     typer.echo(f"Skill {done.status}: {done.path}")
-    typer.echo("Open Claude Code in your repository and type /ask-to-develop-a-feature")
+    typer.echo("Open Claude Code in your repository and type /build-fix-refactor-chore")
     if shutil.which("auto-mate") is None:
         typer.secho("warning: `auto-mate` is not on your PATH, so the skill cannot call it. Install it with `uv tool install .` from this repository.", fg=typer.colors.YELLOW)
 

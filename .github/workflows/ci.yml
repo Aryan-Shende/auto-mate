@@ -59,4 +59,4 @@ jobs:
           "$RUNNER_TEMP/venv/bin/auto-mate" init
           "$RUNNER_TEMP/venv/bin/auto-mate" ticket schema > /dev/null
           "$RUNNER_TEMP/venv/bin/auto-mate" install-skill --dir "$RUNNER_TEMP/skills"
-          test -s "$RUNNER_TEMP/skills/ask-to-develop-a-feature/SKILL.md"
+          test -s "$RUNNER_TEMP/skills/build-fix-refactor-chore/SKILL.md"

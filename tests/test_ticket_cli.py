@@ -303,7 +303,7 @@ def test_install_skill_installs_updates_and_protects_your_edits(tmp_path, env):
     skills = tmp_path / "skills"
     out = ok(env.invoke("install-skill", "--dir", str(skills)))
     dest = skills / SKILL_NAME / "SKILL.md"
-    assert "Skill installed" in out and "/ask-to-develop-a-feature" in out and dest.read_text() == packaged_skill()
+    assert "Skill installed" in out and "/build-fix-refactor-chore" in out and dest.read_text() == packaged_skill()
     assert "up-to-date" in ok(env.invoke("install-skill", "--dir", str(skills)))
 
     dest.write_text("my customised version")
@@ -331,7 +331,7 @@ def _frontmatter() -> tuple[dict, str]:
 
 def test_skill_is_manual_only_and_named_for_the_slash_command():
     meta, _ = _frontmatter()
-    assert meta["name"] == SKILL_NAME == "ask-to-develop-a-feature"
+    assert meta["name"] == SKILL_NAME == "build-fix-refactor-chore"
     assert meta["disable-model-invocation"] is True  # only the user can start it
     assert meta["description"] and meta["argument-hint"]
 

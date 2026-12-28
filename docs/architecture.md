@@ -119,7 +119,7 @@ are resumable; exhausting the iteration budget is not.
 ## Tickets: from conversation to loop
 
 ```
-/ask-to-develop-a-feature  (user's interactive Claude Code session: interview, draft, human confirmation)
+/build-fix-refactor-chore  (user's interactive Claude Code session: interview, draft, human confirmation)
         │  JSON on stdin
         ▼
 auto-mate ticket create  ── validates (TicketDraft) ──► projects/<slug>/tickets/<id>.json

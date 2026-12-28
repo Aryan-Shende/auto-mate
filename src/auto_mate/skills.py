@@ -9,7 +9,7 @@ from typing import Literal
 
 from auto_mate.errors import ConfigError
 
-SKILL_NAME = "ask-to-develop-a-feature"
+SKILL_NAME = "build-fix-refactor-chore"
 
 
 def default_skills_dir() -> Path:
@@ -27,7 +27,7 @@ class Installed:
 
 
 def install_skill(skills_dir: Path | None = None, *, force: bool = False) -> Installed:
-    """Copy SKILL.md into ``<skills_dir>/ask-to-develop-a-feature/``. A different existing file is never
+    """Copy SKILL.md into ``<skills_dir>/build-fix-refactor-chore/``. A different existing file is never
     overwritten without ``force``: it may be one you edited."""
     dest = (skills_dir or default_skills_dir()).expanduser() / SKILL_NAME / "SKILL.md"
     source = packaged_skill()
