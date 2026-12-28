@@ -120,6 +120,7 @@ class Task(Model):
     pinned_model: str | None = None
     pinned_effort: str | None = None
     pid: int | None = None
+    ticket_id: str | None = None
 
     @field_validator("task_description")
     @classmethod

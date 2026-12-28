@@ -79,6 +79,10 @@ class CheckTimeout(LoopEngineeringError):
     failure_class = FailureClass.TIMEOUT
 
 
+class IntegrationError(LoopEngineeringError):
+    """An external system (e.g. Plane) rejected or could not complete a request."""
+
+
 class AgentOutputError(LoopEngineeringError):
     """Agent returned output that fails schema validation."""
 

@@ -145,3 +145,30 @@ The orchestrator chooses an abstract tier per invocation; the config maps tiers 
 - `run --model M --effort E` pins a choice for every invocation (still checked against `allowed_models`).
 - Every invocation records tier, model, effort and the reason, shown in `task show` and the final report.
 - Spend is bounded by the remaining task budget passed to every call (`--max-budget-usd`), not by a per-tier forecast.
+
+## Plane integration (optional)
+
+```yaml
+integrations:
+  plane:
+    base_url: https://api.plane.so   # self-hosted: your own https URL. Plain http is accepted for localhost only.
+    workspace_slug: my-workspace     # letters, digits, - and _
+    project_id: 00000000-0000-0000-0000-000000000000
+    api_key_env: PLANE_API_KEY       # name of the environment variable holding the key (default shown)
+    timeout_seconds: 30
+```
+
+- **Platform-owned.** Like permissions and budgets, `integrations` is rejected in a repository's committed
+  `.loop-engineering.yaml`: otherwise a repository could point your tickets and your API key at a host of its choosing.
+- **The key is never in a file.** It is read from the variable named by `api_key_env` at the moment of use.
+- `loop-engineering doctor` makes one read-only `GET` of the project's work items when Plane is configured.
+- Redirects are never followed, because HTTP clients forward custom headers (your key) to the redirect target.
+- Plane's limit is 60 requests/minute per key; a 429 is reported with the reset time and is not retried.
+
+## Tickets
+
+`loop-engineering ticket schema` prints the exact JSON Schema. Required: `kind` (`feature` or `bug`), `title`
+(5-120 chars), `summary`, and `acceptance_criteria` (at least one, each a testable statement). Optional:
+`out_of_scope`, `constraints`, `affected_areas`, `priority` (`urgent|high|medium|low|none`). A `bug` additionally
+requires `repro_steps`, `expected_behavior` and `actual_behavior`. Tickets live in
+`~/.loop-engineering/projects/<slug>/tickets/<id>.json`; they are plain text, so keep secrets out of them.

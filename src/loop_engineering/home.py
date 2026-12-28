@@ -44,6 +44,10 @@ class Project:
     def log_path(self) -> Path:
         return self.dir / "loop.log"
 
+    @property
+    def tickets_dir(self) -> Path:
+        return self.dir / "tickets"
+
     def runtime_root(self, cfg: Config) -> Path:
         return (cfg.storage.runtime_root or self.dir / "runtime").expanduser()
 

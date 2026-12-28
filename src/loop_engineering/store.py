@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_sha TEXT, branch TEXT, worktree_path TEXT,
     failure_class TEXT, failure_reason TEXT,
     approval_status TEXT NOT NULL,
-    committed_sha TEXT, pinned_model TEXT, pinned_effort TEXT, pid INTEGER
+    committed_sha TEXT, pinned_model TEXT, pinned_effort TEXT, pid INTEGER, ticket_id TEXT
 );
 CREATE TABLE IF NOT EXISTS iterations (
     iteration_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +127,13 @@ class Store:
         self._db.execute("PRAGMA busy_timeout=30000")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Databases created before a column existed get it added (additive only; never drops or rewrites data)."""
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(tasks)")}
+        if "ticket_id" not in columns:
+            self._db.execute("ALTER TABLE tasks ADD COLUMN ticket_id TEXT")
 
     def close(self) -> None:
         self._db.close()
@@ -188,6 +195,10 @@ class Store:
             sql += " LIMIT ?"
             params.append(limit)
         return [_decode(Task, r, _JSON_TASK_FIELDS) for r in self._db.execute(sql, params)]
+
+    def tasks_for_ticket(self, ticket_id: str) -> list[Task]:
+        rows = self._db.execute("SELECT * FROM tasks WHERE ticket_id = ? ORDER BY created_at, task_id", (ticket_id,))
+        return [_decode(Task, r, _JSON_TASK_FIELDS) for r in rows]
 
     def update_task(self, task_id: str, **fields: Any) -> Task:
         self._update("tasks", "task_id", task_id, {**fields, "updated_at": utcnow()}, Task)
