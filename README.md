@@ -13,9 +13,16 @@ No server, UI, Docker or external database. See [docs/architecture.md](docs/arch
 this grows into a multi-agent platform.
 
 ```
-task -> validate -> worktree -> PLAN -> IMPLEMENT -> VERIFY -> EVALUATE --pass--> AWAITING_APPROVAL -> (you) -> COMPLETED
-                                           ^                      |
-                                           +-- structured feedback+--fail (max 5, never blind retries)
+task -> validate -> worktree -> INVESTIGATE -> (you approve the plan) -> IMPLEMENT -> VERIFY -> EVALUATE --pass--> (you approve the result)
+                                                                              ^                      |
+                                                                              +-- structured feedback+--fail (max 5, never blind retries)
+```
+
+Two human decisions, in order: **the plan** (before any file is changed) and **the result** (before anything is
+committed). The planner is an investigator: it reads the real code, treats comments and docs as claims to check, and
+must back every statement with a quote from a file at the base commit, which the platform verifies mechanically.
+
+```
 ```
 
 ## Requirements
@@ -62,8 +69,22 @@ auto-mate run --task "Add retry with backoff to the HTTP client" \
   -c "There is a unit test covering the retry path"
 ```
 
-Without `-c`, the planner proposes acceptance criteria and **you confirm them** before anything is
-implemented (`--yes` accepts them for scripting). When the loop finishes you get:
+The first run ends at the **plan gate**, before anything is implemented:
+
+```
+Investigation ready. Task 20261228-082747-44be is waiting for your decision (nothing has been implemented).
+  review:  auto-mate plan show 20261228-082747-44be
+  accept:  auto-mate plan approve 20261228-082747-44be
+  change:  auto-mate plan revise 20261228-082747-44be --feedback ...
+  decline: auto-mate plan reject 20261228-082747-44be --reason ...
+```
+
+`plan show` prints what the code does today (each point with a verified file, lines and quote), where a comment or
+doc disagrees with the code (the code wins, and the disagreement is reported), the impact and blast radius, a
+mandatory security assessment (trust boundaries, injection, roles and permissions, data exposure), the proposed
+steps, acceptance criteria and the exact files in scope. `plan approve` binds your approval to a hash of that exact
+report; without `-c`, approving also confirms the proposed acceptance criteria. If the implementer later needs a file
+outside the approved scope, the run stops and asks you again. When the loop finishes you get:
 
 ```
 Verified. Task 20261228-082747-44be is waiting for your approval (nothing committed, merged or pushed).
@@ -85,7 +106,8 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | --- | --- |
 | `init` | Create the platform home and default config |
 | `doctor [--repo PATH]` | Check prerequisites; warns about API-key env vars, dirty tree, missing check executables |
-| `run --task T [-c C]...` or `run --ticket ID`, plus `[--repo PATH] [--yes] [--max-iterations N] [--model M] [--effort E]` | Start a task and run the loop until it needs you |
+| `run --task T [-c C]...` or `run --ticket ID`, plus `[--repo PATH] [--max-iterations N] [--model M] [--effort E]` | Investigate the task and stop at the plan gate |
+| `plan show ID` / `plan approve ID [--yes]` / `plan revise ID --feedback F` / `plan reject ID --reason R` | Review the investigation; approve it (then the loop runs), have it redone with your feedback, or decline |
 | `history [--all-projects]` | Tasks, newest first (current project by default) |
 | `task show ID` / `task iteration ID N` | State timeline, iterations, agent invocations (tier/model/effort/cost) / one iteration in detail |
 | `report ID` | The final engineering report (`runtime/tasks/ID/final-report.md`) |
@@ -193,6 +215,19 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
   blocks, and lookalike markers inside that text are rewritten (`DATA>>>` becomes `DATA[>>>]`) so it cannot close a block
   or forge another. This is a mitigation, not a boundary: what limits an agent that is misled anyway is the permission
   model above (read-only roles, worktree-confined files, no network, platform-run checks, your approval).
+- Nothing is implemented until a human approves the plan: there is no state transition from planning to
+  implementing (a test walks the whole graph to prove it). The approval is bound to the sha256 of the report shown,
+  and the platform re-checks it before every implementation run, so an edited or missing report fails closed.
+- The investigation's evidence is checked, not trusted: each citation (path, lines, quote) is verified against the base
+  commit with `git show`, so a path cannot leave the repository and an invented quote is rejected (the planner gets one
+  repair attempt, then the run fails). Files the implementer changes outside the approved scope send the task back to you.
+- Agent, repository and test-run text is stripped of terminal escape sequences, carriage returns and bidi controls
+  before it is printed or written to a report, so output cannot fake an "approved" line or hide text.
+- The security floor (`routing.security_floor`, default `standard`) keeps the investigation and the verifier off the
+  cheapest tier. Model choice changes cost and depth, never the permissions or checks.
+- Known limitation: the configured check commands run on agent-written code as you, outside Claude Code's sandbox.
+  Nothing stops that code from calling `auto-mate` itself; review what an implementer changed before you approve, and
+  keep the platform home separate from anything you cannot afford to lose.
 - A score can never override a failed gate; the evaluator never trusts the implementer's claims.
 
 ## Where things live

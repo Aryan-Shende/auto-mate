@@ -19,6 +19,7 @@ routing:
   allowed_models: []          # empty = any alias; otherwise tiers must use these
   max_tier: deep              # routing never escalates above this
   planner_floor: standard
+  security_floor: standard    # the investigation and the verifier never run below this tier
 
 loop:
   max_iterations: 5

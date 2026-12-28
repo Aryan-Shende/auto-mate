@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 
 from conftest import run_git
-from fakes import FakeExecutor, failure, result
-from harness import CRITERIA, GOOD, PLAN, REPORT, TASK, implement, make_orchestrator, make_session, plan_step, review
+from fakes import FakeExecutor, result
+from harness import CRITERIA, INVESTIGATION, PLAN, REPORT, TASK, implement, make_orchestrator, make_session, plan_step, review, run_all
 from auto_mate.context import render_context
 from auto_mate.errors import ConfigError, FailureClass, InvalidTransition, IsolationError, AutoMateError
 from auto_mate.locks import FileLock
-from auto_mate.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S
+from auto_mate.models import RunStatus, TaskStatus as S
 from auto_mate.orchestrator import Orchestrator
 
 
@@ -26,30 +26,33 @@ def td(orch: Orchestrator, task_id: str) -> Path:
 # ------------------------------------------------------- acceptance criteria
 
 
-def test_planner_proposed_criteria_need_human_confirmation_and_become_the_criteria(home, git_repo):
+def test_planner_proposed_criteria_become_binding_only_when_the_human_approves_the_plan(home, git_repo):
     ex = FakeExecutor(plan_step(), implement(), review())
     orch = make_orchestrator(home, git_repo, ex)
     task = orch.create_task(TASK)  # no criteria given
-    seen = []
-    done = orch.run(task.task_id, confirm_criteria=lambda proposed: seen.append(proposed) or proposed[:1] + ["greet has an automated test"])
-    assert seen == [CRITERIA] and done.status is S.AWAITING_APPROVAL
-    assert done.acceptance_criteria == [CRITERIA[0], "greet has an automated test"]
-    assert "greet has an automated test" in ex.requests[2].prompt  # the verifier judges the confirmed criteria
+    waiting = orch.run(task.task_id)
+    assert waiting.status is S.AWAITING_PLAN_APPROVAL and waiting.acceptance_criteria == []  # proposed, not yet binding
+    assert orch.proposal(task.task_id).plan.acceptance_criteria == CRITERIA and ex.roles == ["planner"]
+    done = orch.approve_plan(task.task_id)
+    assert done.status is S.AWAITING_APPROVAL and done.acceptance_criteria == CRITERIA
+    assert CRITERIA[0] in ex.requests[2].prompt  # the verifier judges the criteria the human approved
 
 
-def test_declined_or_unconfirmable_criteria_cancel_before_any_implementation(home, git_repo):
-    for confirm in (lambda proposed: None, None):
-        ex = FakeExecutor(plan_step())
-        orch = make_orchestrator(home, git_repo, ex)
-        done = orch.run(orch.create_task(TASK).task_id, confirm_criteria=confirm)
-        assert done.status is S.CANCELLED and "not confirmed" in done.failure_reason and ex.roles == ["planner"]
-        orch.clean(done.task_id)
+def test_rejecting_the_plan_cancels_before_any_implementation(home, git_repo):
+    ex = FakeExecutor(plan_step())
+    orch = make_orchestrator(home, git_repo, ex)
+    waiting = orch.run(orch.create_task(TASK).task_id)
+    done = orch.reject_plan(waiting.task_id, "not the approach I want")
+    assert done.status is S.CANCELLED and "plan rejected by human: not the approach I want" in done.failure_reason
+    assert ex.roles == ["planner"] and done.plan_approved_at is None  # no implementer ever ran
+    orch.clean(done.task_id)
 
 
 def test_user_supplied_criteria_override_the_planners_in_the_stored_plan(home, git_repo):
-    orch = make_orchestrator(home, git_repo, FakeExecutor(result({**PLAN, "acceptance_criteria": ["something else"]}), implement(), review()))
+    reworded = {**INVESTIGATION, "plan": {**PLAN, "acceptance_criteria": ["something else"]}}
+    orch = make_orchestrator(home, git_repo, FakeExecutor(result(reworded), implement(), review()))
     task = orch.create_task(TASK, CRITERIA)
-    orch.run(task.task_id)
+    run_all(orch, task.task_id)
     assert '"something else"' not in (td(orch, task.task_id) / "plan.json").read_text()
     assert orch.store.get_task(task.task_id).acceptance_criteria == CRITERIA
 
@@ -60,19 +63,19 @@ def test_user_supplied_criteria_override_the_planners_in_the_stored_plan(home, g
 def test_malformed_implementer_reply_gets_a_repair_then_an_iteration_with_feedback(home, git_repo):
     ex = FakeExecutor(plan_step(), result({"nope": 1}), result(None, text="still not json"), implement(), review())
     orch = make_orchestrator(home, git_repo, ex)
-    done = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    done = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     assert done.status is S.AWAITING_APPROVAL and done.current_iteration == 2
     first, _ = orch.store.list_iterations(done.task_id)
     assert (first.implementation_status, first.verification_status) == ("malformed_output", "skipped")
     assert ex.roles == ["planner", "implementer", "implementer", "implementer", "verifier"]  # original, one repair, next iteration
     assert "not valid output" in ex.requests[3].prompt  # iteration 2's implementer was told why the first reply failed
-    assert [t.to_status for t in orch.store.transitions(done.task_id)][2:5] == [S.IMPLEMENTING, S.ITERATING, S.IMPLEMENTING]
+    assert [t.to_status for t in orch.store.transitions(done.task_id)][3:6] == [S.IMPLEMENTING, S.ITERATING, S.IMPLEMENTING]
 
 
 def test_malformed_verifier_reply_stops_as_agent_failure_and_keeps_the_check_results(home, git_repo):
     ex = FakeExecutor(plan_step(), implement(), result({"x": 1}), result(None, text="nope"))
     orch = make_orchestrator(home, git_repo, ex)
-    done = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    done = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     assert done.status is S.FAILED and done.failure_class == FailureClass.AGENT_EXECUTION.value and "verifier returned malformed" in done.failure_reason
     ver = (td(orch, done.task_id) / "iterations" / "iteration-1" / "verification.json").read_text()
     assert '"checks"' in ver and "review_error" in ver and "succeeded" in ver
@@ -102,7 +105,7 @@ def test_sigterm_cancels_a_running_task_cleanly(home, git_repo):
     ex = FakeExecutor(plan_step(), get_cancelled)
     orch = make_orchestrator(home, git_repo, ex)
     task = orch.create_task(TASK, CRITERIA)
-    done = orch.run(task.task_id)
+    done = run_all(orch, task.task_id)
     assert done.status is S.CANCELLED and done.failure_class == FailureClass.USER_CANCELLATION.value
     assert orch.store.list_executions(task.task_id)[-1].execution_status is RunStatus.INTERRUPTED
     assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL  # handler restored
@@ -122,7 +125,7 @@ def test_concurrent_task_limit_is_enforced_and_leaves_the_task_runnable(home, gi
         assert orch.store.get_task(task.task_id).status is S.CREATED
     finally:
         other.release()
-    assert orch.run(task.task_id).status is S.AWAITING_APPROVAL  # same task runs once there is room
+    assert run_all(orch, task.task_id).status is S.AWAITING_APPROVAL  # same task runs once there is room
 
 
 def test_a_task_cannot_run_twice_at_once(home, git_repo):
@@ -139,8 +142,8 @@ def test_a_task_cannot_run_twice_at_once(home, git_repo):
 
 def test_two_tasks_in_one_project_get_separate_worktrees_and_branches(home, git_repo):
     orch = make_orchestrator(home, git_repo, FakeExecutor(plan_step(), implement(), review(), plan_step(), implement("def greet(n):\n    return f'Hello, {n}'  # v2\n"), review()))
-    a = orch.run(orch.create_task(TASK, CRITERIA).task_id)
-    b = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    a = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
+    b = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     assert a.worktree_path != b.worktree_path and a.branch != b.branch
     assert "# v2" in (Path(b.worktree_path) / "pkg" / "greet.py").read_text() and "# v2" not in (Path(a.worktree_path) / "pkg" / "greet.py").read_text()
 
@@ -150,7 +153,7 @@ def test_two_tasks_in_one_project_get_separate_worktrees_and_branches(home, git_
 
 def test_clean_requires_a_finished_task_and_protects_committed_work(home, git_repo):
     orch = make_orchestrator(home, git_repo, FakeExecutor(plan_step(), implement(), review()))
-    task = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    task = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     with pytest.raises(InvalidTransition, match="cancel it or let it finish"):
         orch.clean(task.task_id)
     orch.approve(task.task_id, commit=True)
@@ -160,7 +163,7 @@ def test_clean_requires_a_finished_task_and_protects_committed_work(home, git_re
 
 def test_clean_refuses_uncommitted_work_without_force(home, git_repo):
     orch = make_orchestrator(home, git_repo, FakeExecutor(plan_step(), implement(), review()))
-    task = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    task = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     orch.reject(task.task_id, "no")
     with pytest.raises(IsolationError, match="uncommitted changes"):
         orch.clean(task.task_id)
@@ -174,7 +177,7 @@ def test_clean_refuses_uncommitted_work_without_force(home, git_repo):
 def test_model_and_effort_pins_reach_every_invocation(home, git_repo):
     ex = FakeExecutor(plan_step(), implement(), review())
     orch = make_orchestrator(home, git_repo, ex)
-    orch.run(orch.create_task(TASK, CRITERIA, pinned_model="opus", pinned_effort="max").task_id)
+    run_all(orch, orch.create_task(TASK, CRITERIA, pinned_model="opus", pinned_effort="max").task_id)
     assert {(r.model_override, r.effort.value) for r in ex.requests} == {("opus", "max")}
 
 
@@ -223,7 +226,7 @@ def test_only_the_current_repo_config_file_name_is_honoured_and_the_old_one_fail
 def test_task_budget_exhaustion_stops_the_loop(home, git_repo):
     ex = FakeExecutor(result(__import__("harness").PLAN, cost=30.0), implement())
     orch = make_orchestrator(home, git_repo, ex)
-    done = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    done = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     assert done.status is S.FAILED and "used up" in done.failure_reason and ex.roles == ["planner"]
 
 
@@ -234,7 +237,7 @@ def test_secrets_in_agent_output_never_reach_reports_or_the_database(home, git_r
     leak = "sk-ant-api03-SUPERSECRETVALUE1234567890"
     leaky = lambda req: (implement()(req), result({**REPORT, "summary": f"Used ANTHROPIC_API_KEY={leak} and token {leak}"}))[1]  # noqa: E731
     orch = make_orchestrator(home, git_repo, FakeExecutor(plan_step(), leaky, review()))
-    done = orch.run(orch.create_task(TASK, CRITERIA).task_id)
+    done = run_all(orch, orch.create_task(TASK, CRITERIA).task_id)
     for path in td(orch, done.task_id).rglob("*"):
         if path.is_file():
             assert "SUPERSECRETVALUE" not in path.read_text(), path
@@ -255,7 +258,7 @@ def test_projects_keep_completely_separate_state_and_context(home, git_repo, tmp
     run_git(other, "commit", "-q", "-m", "init")
 
     a = make_orchestrator(home, git_repo, FakeExecutor(plan_step(), implement(), review()))
-    task_a = a.run(a.create_task("Add greeting support to project A", CRITERIA).task_id)
+    task_a = run_all(a, a.create_task("Add greeting support to project A", CRITERIA).task_id)
     a.approve(task_a.task_id)
     a.session.project.notes_path.write_text("Project A uses tabs.")
 

@@ -61,6 +61,9 @@ class RoutingConfig(Model):
     allowed_models: list[str] = Field(default_factory=list)  # empty = any alias
     max_tier: Tier = Tier.DEEP
     planner_floor: Tier = Tier.STANDARD
+    # The investigation and the verifier judge security. Their required output is identical for every model; this only
+    # stops the weakest tier from being the one that judges it, whatever the task's complexity.
+    security_floor: Tier = Tier.STANDARD
 
     @model_validator(mode="after")
     def _tiers_complete(self) -> RoutingConfig:
@@ -71,6 +74,9 @@ class RoutingConfig(Model):
             bad = {t.value: s.model for t, s in self.tiers.items() if s.model not in self.allowed_models}
             if bad:
                 raise ValueError(f"routing.tiers use models outside allowed_models: {bad}")
+        order = list(Tier)
+        if order.index(self.security_floor) > order.index(self.max_tier):
+            raise ValueError(f"routing.security_floor ({self.security_floor.value}) is above routing.max_tier ({self.max_tier.value})")
         return self
 
 

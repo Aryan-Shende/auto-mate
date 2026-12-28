@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from conftest import plain, run_git
 from fakes import FAKE_CLI, FakeExecutor, failure, result
-from harness import CRITERIA, GOOD, PLAN, TASK, implement, plan_step, review, write_project_config
+from harness import CRITERIA, TASK, implement, plan_step, review, write_project_config
 from auto_mate import cli
 from auto_mate.errors import FailureClass
 from auto_mate.executors.base import Executor
@@ -42,6 +42,16 @@ def env(home: Home, git_repo: Path, monkeypatch):
 
         def task_id(self) -> str:
             return re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", self.last).group(1)
+
+        def approve_plan(self, tid: str, *extra: str, input: str | None = None):
+            return self.invoke("plan", "approve", tid, "--repo", str(git_repo), *extra, input=input)
+
+        def reach_approval(self) -> str:
+            """Run, approve the plan as a human would, and stop at the final approval gate. Returns the task id."""
+            self.last = ok(self.run())
+            tid = self.task_id()
+            ok(self.approve_plan(tid, "--yes"))
+            return tid
 
     ctx = Ctx()
     monkeypatch.setattr(cli, "make_executor", lambda cfg: ctx.executor)
@@ -103,10 +113,16 @@ def test_doctor_fails_with_actionable_messages(tmp_path, git_repo):
 
 def test_run_to_approval_then_inspect_and_approve_without_commit(env, git_repo):
     env.use(plan_step(), implement(), review())
-    out = ok(env.run())
-    env.last = out
+    gate = ok(env.run())
+    env.last = gate
     tid = env.task_id()
-    assert "Registered project" not in out  # registered by write_project_config's ensure()
+    assert "Registered project" not in gate  # registered by write_project_config's ensure()
+    assert "Investigation ready" in gate and "nothing has been implemented" in gate and f"auto-mate plan approve {tid}" in gate
+    assert env.executor.roles == ["planner"]  # the implementer has not run
+    shown = ok(env.invoke("plan", "show", tid, "--repo", str(git_repo)))
+    for needle in ("Current behaviour", "pkg/core.py:1-2", "Security assessment", "Files in scope", "pkg/greet.py", "Decision"):
+        assert needle in shown
+    out = ok(env.approve_plan(tid, "--yes"))
     assert "waiting for your approval" in out and "nothing committed, merged or pushed" in out
     assert f"auto-mate approve {tid}" in out and "final-report.md" in out
 
@@ -126,8 +142,7 @@ def test_run_to_approval_then_inspect_and_approve_without_commit(env, git_repo):
 
 def test_approve_asks_twice_commit_defaults_to_no_and_commit_is_branch_local(env, git_repo):
     env.use(plan_step(), implement(), review())
-    env.last = ok(env.run())
-    tid, head = env.task_id(), run_git(git_repo, "rev-parse", "HEAD")
+    tid, head = env.reach_approval(), run_git(git_repo, "rev-parse", "HEAD")
 
     declined = env.invoke("approve", tid, "--repo", str(git_repo), input="n\n")
     assert declined.exit_code == 1 and "Not approved" in declined.output
@@ -142,16 +157,14 @@ def test_approve_asks_twice_commit_defaults_to_no_and_commit_is_branch_local(env
 
 def test_approve_yes_alone_never_commits_but_commit_flag_does(env, git_repo):
     env.use(plan_step(), implement(), review())
-    env.last = ok(env.run())
-    tid = env.task_id()
+    tid = env.reach_approval()
     out = ok(env.invoke("approve", tid, "--repo", str(git_repo), "--yes", "--commit", "-m", "scripted commit"))
     assert "Committed" in out and run_git(git_repo, "log", "-1", "--format=%s", f"auto-mate/{tid}") == "scripted commit"
 
 
 def test_reject_and_clean_and_commands_work_from_outside_the_repository(env, git_repo, tmp_path, monkeypatch):
     env.use(plan_step(), implement(), review())
-    env.last = ok(env.run())
-    tid = env.task_id()
+    tid = env.reach_approval()
     elsewhere = tmp_path / "somewhere-else"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)  # no --repo and not in a git repository: the owning project is found by task id
@@ -161,13 +174,38 @@ def test_reject_and_clean_and_commands_work_from_outside_the_repository(env, git
     assert "Worktree removed" in ok(env.invoke("clean", tid, "--force"))
 
 
-def test_planner_proposed_criteria_are_confirmed_interactively(env, git_repo):
+def test_plan_approval_asks_first_defaults_to_no_and_shows_the_proposed_criteria(env, git_repo):
     env.use(plan_step(), implement(), review())
-    out = ok(env.invoke("run", "--repo", str(git_repo), "--task", TASK, input="y\n"))
-    assert "planner proposes these acceptance criteria" in out and "waiting for your approval" in out
-    env.use(plan_step())
-    declined = env.invoke("run", "--repo", str(git_repo), "--task", TASK, input="n\n\n")
-    assert declined.exit_code == 3 and "not confirmed" in declined.output  # cancelled, exit code 3
+    env.last = ok(env.invoke("run", "--repo", str(git_repo), "--task", TASK))  # no -c: the planner proposes criteria
+    tid = env.task_id()
+    declined = env.approve_plan(tid, input="n\n")
+    assert declined.exit_code == 1 and "Not approved" in declined.output
+    assert CRITERIA[0] in declined.output and "binding once you approve" in declined.output
+    assert env.executor.roles == ["planner"]  # declining implements nothing
+    assert "waiting for your approval" in ok(env.approve_plan(tid, input="y\n"))
+    assert "- " + CRITERIA[0] in ok(env.invoke("task", "show", tid, "--repo", str(git_repo)))  # now binding
+
+
+def test_plan_reject_and_revise_and_the_decision_menu(env, git_repo):
+    env.use(plan_step(), plan_step(), plan_step())
+    env.last = ok(env.run())
+    tid = env.task_id()
+    assert "plan revise" in env.last and "plan reject" in env.last and "plan show" in env.last
+    revised = ok(env.invoke("plan", "revise", tid, "--repo", str(git_repo), "--feedback", "also cover the README"))
+    assert "Investigation ready" in revised and "also cover the README" in env.executor.requests[1].prompt
+    assert "v2" in ok(env.invoke("plan", "show", tid, "--repo", str(git_repo)))
+    rejected = ok(env.invoke("plan", "reject", tid, "--repo", str(git_repo), "--reason", "wrong direction"))
+    assert "plan rejected" in rejected and "CANCELLED" in ok(env.invoke("history", "--repo", str(git_repo)))
+    assert env.invoke("plan", "approve", tid, "--repo", str(git_repo), "--yes").exit_code == 1  # nothing left to approve
+
+
+def test_plan_commands_refuse_tasks_that_are_not_waiting_and_unknown_ones(env, git_repo):
+    env.use(plan_step(), implement(), review())
+    tid = env.reach_approval()  # already past the plan gate
+    for args in (("approve", tid, "--yes"), ("reject", tid, "--reason", "x"), ("revise", tid, "--feedback", "x")):
+        r = env.invoke("plan", *args[:2], *args[2:], "--repo", str(git_repo))
+        assert r.exit_code == 1 and "no plan waiting for a decision" in r.output and "Traceback" not in r.output
+    assert env.invoke("plan", "show", "nope").exit_code == 1
 
 
 # ------------------------------------------------------------------ failures
@@ -175,20 +213,23 @@ def test_planner_proposed_criteria_are_confirmed_interactively(env, git_repo):
 
 def test_agent_failure_exits_1_with_the_reason_and_a_resume_hint(env, git_repo):
     env.use(plan_step(), failure(FailureClass.AGENT_EXECUTION, "claude exited 1"))
-    r = env.run()
+    env.last = ok(env.run())
+    r = env.approve_plan(env.task_id(), "--yes")
     assert r.exit_code == 1 and "FAILED: claude exited 1" in r.output and "auto-mate resume" in r.output
 
 
 def test_max_iterations_failure_is_not_offered_for_resume(env, git_repo):
     env.use(plan_step(), implement("def greet(n):\n    return 'x'\n"), review(met=False))
-    r = env.run("--max-iterations", "1")
+    env.last = ok(env.run("--max-iterations", "1"))
+    r = env.approve_plan(env.task_id(), "--yes")
     assert r.exit_code == 1 and "maximum iterations (1)" in r.output and "resume" not in r.output
 
 
 def test_resume_shows_findings_asks_first_and_then_continues(env, git_repo):
     env.use(plan_step(), failure(FailureClass.USAGE_LIMIT, "resets at 5pm"))
-    env.last = env.run().output
+    env.last = ok(env.run())
     tid = env.task_id()
+    env.approve_plan(tid, "--yes")  # the usage limit hits the implementer after approval
     env.use(implement(), review())
     declined = env.invoke("resume", tid, "--repo", str(git_repo), input="n\n")
     assert declined.exit_code == 1 and "stopped in IMPLEMENTING" in declined.output and "usage_limit" in declined.output
@@ -210,7 +251,8 @@ def test_dirty_checkout_invalid_repo_and_bad_inputs_are_one_line_errors(env, git
 
 def test_ctrl_c_exits_130_and_tells_the_user_how_to_continue(env, git_repo):
     env.use(plan_step(), KeyboardInterrupt())
-    r = env.run()
+    env.last = ok(env.run())
+    r = env.approve_plan(env.task_id(), "--yes")  # Ctrl-C arrives while the implementer runs
     assert r.exit_code == 130 and "Interrupted" in r.output and "auto-mate resume" in r.output
     assert "FAILED" in ok(env.invoke("history", "--repo", str(git_repo)))
 

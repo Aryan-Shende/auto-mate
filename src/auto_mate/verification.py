@@ -26,7 +26,9 @@ def check_env(cfg: VerificationConfig, environ: Mapping[str, str] | None = None)
     """Allow-listed environment only: secrets and the caller's virtualenv never leak into checks."""
     source = os.environ if environ is None else environ
     wanted = {*cfg.env_allowlist, *cfg.env_extra}
-    return {k: v for k, v in source.items() if k in wanted}
+    env = {k: v for k, v in source.items() if k in wanted}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # a check run must not leave .pyc files that look like out-of-scope changes
+    return env
 
 
 def run_check(

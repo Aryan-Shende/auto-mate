@@ -13,6 +13,7 @@ import yaml
 from fakes import FakeExecutor, result
 from auto_mate.executors.base import ExecutionRequest, ExecutionResult
 from auto_mate.home import Home
+from auto_mate.models import Task, TaskStatus
 from auto_mate.orchestrator import Orchestrator
 from auto_mate.session import Session, open_session
 
@@ -31,6 +32,25 @@ PLAN = {
     "overall_complexity": "medium",
 }
 REPORT = {"summary": "Implemented greet() and a test", "files_changed": ["pkg/greet.py", "tests/test_greet.py"]}
+
+# What the investigating planner returns. Every citation is a real quote from the `git_repo` fixture at its base commit,
+# because the platform verifies them.
+INVESTIGATION = {
+    "current_behavior": [
+        {"statement": "pkg.core.add returns the sum of its two arguments",
+         "evidence": [{"path": "pkg/core.py", "lines": "1-2", "quote": "return a + b"}]},
+    ],  # fmt: skip
+    "discrepancies": [],
+    "impact": [{"area": "pkg package", "level": "low", "reason": "adds a new module next to core"}],
+    "security": {
+        "authorization": "Not applicable: a pure function, no access control involved.",
+        "input_handling": "Not applicable: no external input is parsed or executed.",
+        "data_and_secrets": "Not applicable: no data store or secrets are touched.",
+        "other_risks": "None identified for a small pure function.",
+    },
+    "plan": PLAN,
+    "files_in_scope": ["pkg/greet.py", "tests/test_greet.py", "README.md"],
+}
 
 
 def write_project_config(home: Home, repo: Path, **cfg_overrides: Any) -> None:
@@ -53,7 +73,14 @@ def make_orchestrator(home: Home, repo: Path, executor: FakeExecutor, **cfg_over
 
 
 def plan_step() -> ExecutionResult:
-    return result(PLAN)
+    return result(INVESTIGATION)
+
+
+def run_all(orch: Orchestrator, task_id: str) -> Task:
+    """Investigate, then approve the plan as a human would, then let the loop run to wherever it stops. The gate itself
+    is exercised directly in test_plan_gate.py; everything else uses this so it keeps testing what it always tested."""
+    task = orch.run(task_id)
+    return orch.approve_plan(task_id) if task.status is TaskStatus.AWAITING_PLAN_APPROVAL else task
 
 
 def implement(code: str = GOOD, *, with_test: bool = True) -> Callable[[ExecutionRequest], ExecutionResult]:

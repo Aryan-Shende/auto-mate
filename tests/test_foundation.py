@@ -49,9 +49,28 @@ def test_only_implementation_and_verification_failures_retry():
 
 
 def test_happy_path_is_legal():
-    path = [S.CREATED, S.PLANNING, S.IMPLEMENTING, S.VERIFYING, S.EVALUATING, S.AWAITING_APPROVAL, S.COMPLETED]
+    path = [S.CREATED, S.PLANNING, S.AWAITING_PLAN_APPROVAL, S.IMPLEMENTING, S.VERIFYING, S.EVALUATING, S.AWAITING_APPROVAL, S.COMPLETED]
     for a, b in zip(path, path[1:]):
         check_transition(a, b)
+
+
+def test_no_route_into_implementation_avoids_the_human_plan_gate():
+    """Security invariant: every path from CREATED to any implementation state passes through AWAITING_PLAN_APPROVAL."""
+    gate, work = S.AWAITING_PLAN_APPROVAL, {S.IMPLEMENTING, S.VERIFYING, S.EVALUATING, S.ITERATING, S.AWAITING_APPROVAL, S.COMPLETED}
+    reachable, frontier = {S.CREATED}, [S.CREATED]
+    while frontier:  # search the graph WITHOUT passing through the gate
+        for nxt in TRANSITIONS[frontier.pop()]:
+            if nxt is not gate and nxt not in reachable:
+                reachable.add(nxt)
+                frontier.append(nxt)
+    assert not reachable & work, f"implementation reachable without approval: {sorted(s.value for s in reachable & work)}"
+    assert S.IMPLEMENTING not in TRANSITIONS[S.PLANNING] and S.IMPLEMENTING not in TRANSITIONS[S.CREATED]
+    assert gate in TRANSITIONS[S.PLANNING] and gate in TRANSITIONS[S.IMPLEMENTING]  # first proposal, and a scope request
+    assert not gate.active and not gate.terminal  # nothing runs while a human decides, and the task is not finished
+
+
+def test_plan_gate_exits_are_exactly_approve_revise_and_abort():
+    assert TRANSITIONS[S.AWAITING_PLAN_APPROVAL] == frozenset({S.IMPLEMENTING, S.VERIFYING, S.PLANNING, S.FAILED, S.CANCELLED})
 
 
 def test_retry_cycle_is_legal():
@@ -169,6 +188,7 @@ def test_secret_assignments_are_redacted_but_plain_text_is_not():
     assert "hunter2" not in redact("DB_PASSWORD=hunter2 and API_KEY: abc123")
     assert redact("nothing secret here") == "nothing secret here"
     assert REDACTED in redact("MY_TOKEN=xyz")
+    assert redact("**Data and secrets:** none involved") == "**Data and secrets:** none involved"  # markdown, not an assignment
 
 
 def test_log_formatter_redacts_message_and_extras():

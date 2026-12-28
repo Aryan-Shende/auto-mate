@@ -9,7 +9,7 @@ import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, NoReturn, TypeVar
 
 import typer
 
@@ -28,6 +28,7 @@ from auto_mate.smoke import run_smoke
 from auto_mate.plane import PlaneClient, publish
 from auto_mate.skills import install_skill
 from auto_mate.store import Store
+from auto_mate.textsafe import strip_control
 from auto_mate.tickets import TicketDraft, TicketStore, parse_draft, ticket_status
 
 app = typer.Typer(
@@ -37,16 +38,18 @@ app = typer.Typer(
 )
 task_app = typer.Typer(help="Inspect tasks.", no_args_is_help=True)
 project_app = typer.Typer(help="Manage registered projects (one per git repository).", no_args_is_help=True)
+plan_app = typer.Typer(help="Review the investigation of a task and decide: approve, revise or reject. Nothing is implemented before you approve.", no_args_is_help=True)
 ticket_app = typer.Typer(help="Tickets: validated feature/bug requests the loop can run (see /ask-to-develop-a-feature).", no_args_is_help=True)
 app.add_typer(task_app, name="task")
 app.add_typer(project_app, name="project")
+app.add_typer(plan_app, name="plan")
 app.add_typer(ticket_app, name="ticket")
 
 RepoOpt = Annotated[Path | None, typer.Option("--repo", "-r", help="Path inside the target git repository (default: current directory).")]
 YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")]
 
 _STATUS_COLOR = {
-    TaskStatus.COMPLETED: typer.colors.GREEN, TaskStatus.AWAITING_APPROVAL: typer.colors.YELLOW,
+    TaskStatus.COMPLETED: typer.colors.GREEN, TaskStatus.AWAITING_APPROVAL: typer.colors.YELLOW, TaskStatus.AWAITING_PLAN_APPROVAL: typer.colors.YELLOW,
     TaskStatus.FAILED: typer.colors.RED, TaskStatus.CANCELLED: typer.colors.MAGENTA,
 }  # fmt: skip
 
@@ -167,32 +170,42 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join([line([typer.style(h, bold=True) for h in headers]), *(line(r) for r in rows)])
 
 
-def _confirm_criteria(assume_yes: bool) -> Callable[[list[str]], list[str] | None]:
-    def confirm(proposed: list[str]) -> list[str] | None:
-        typer.echo("The planner proposes these acceptance criteria (they decide what counts as done):")
-        for c in proposed:
-            typer.echo(f"  - {c}")
-        if assume_yes or typer.confirm("Use them?", default=False):
-            return proposed
-        raw = typer.prompt("Enter your own criteria separated by ';' (empty to cancel)", default="", show_default=False)
-        return [x.strip() for x in raw.split(";") if x.strip()] or None
+def _safe(text: object) -> str:
+    """Text from an agent, a repository, a test run or a ticket is untrusted: no terminal control sequences."""
+    return strip_control(str(text))
 
-    return confirm
+
+def _foreground(session: Session, task_id: str, call: Callable[[], Task]) -> NoReturn:
+    """Run a step of the loop in this terminal; Ctrl-C leaves the task recorded as interrupted and resumable."""
+    try:
+        done = call()
+    except KeyboardInterrupt:
+        typer.secho(f"\nInterrupted. {task_id} is recorded as FAILED (interrupted); the worktree is kept.", fg=typer.colors.YELLOW)
+        typer.echo(f"  inspect: auto-mate task show {task_id}\n  resume:  auto-mate resume {task_id}")
+        raise typer.Exit(130) from None
+    raise typer.Exit(_print_outcome(session, done))
 
 
 def _print_outcome(session: Session, task: Task) -> int:
     report = session.project.task_dir(session.cfg, task.task_id) / "final-report.md"
-    if task.status is TaskStatus.AWAITING_APPROVAL:
+    if task.status is TaskStatus.AWAITING_PLAN_APPROVAL:
+        typer.secho(f"\nInvestigation ready. Task {task.task_id} is waiting for your decision (nothing has been implemented).", fg=typer.colors.YELLOW, bold=True)
+        typer.echo(f"  review:  auto-mate plan show {task.task_id}")
+        typer.echo(f"  accept:  auto-mate plan approve {task.task_id}")
+        typer.echo(f"  change:  auto-mate plan revise {task.task_id} --feedback ...")
+        typer.echo(f"  decline: auto-mate plan reject {task.task_id} --reason ...")
+        code = 0
+    elif task.status is TaskStatus.AWAITING_APPROVAL:
         typer.secho(f"\nVerified. Task {task.task_id} is waiting for your approval (nothing committed, merged or pushed).", fg=typer.colors.YELLOW, bold=True)
         typer.echo(f"  review:  cd {task.worktree_path} && git diff {task.base_sha}")
         typer.echo(f"  accept:  auto-mate approve {task.task_id}")
         typer.echo(f"  decline: auto-mate reject {task.task_id} --reason ...")
         code = 0
     elif task.status is TaskStatus.CANCELLED:
-        typer.secho(f"\nTask {task.task_id} cancelled: {task.failure_reason}", fg=typer.colors.MAGENTA, bold=True)
+        typer.secho(f"\nTask {task.task_id} cancelled: {_safe(task.failure_reason)}", fg=typer.colors.MAGENTA, bold=True)
         code = 3
     else:
-        typer.secho(f"\nTask {task.task_id} {task.status.value}: {task.failure_reason}", fg=typer.colors.RED, bold=True)
+        typer.secho(f"\nTask {task.task_id} {task.status.value}: {_safe(task.failure_reason)}", fg=typer.colors.RED, bold=True)
         if task.failure_class in {"interrupted", "usage_limit", "timeout", "agent_execution", "configuration"}:
             typer.echo(f"  after fixing the cause: auto-mate resume {task.task_id}")
         code = 1
@@ -234,13 +247,12 @@ def run(
     task: Annotated[str | None, typer.Option("--task", "-t", help="What to build or fix, in plain language.")] = None,
     ticket: Annotated[str | None, typer.Option("--ticket", help="Run a ticket from `ticket create`: its acceptance criteria are binding. Replaces --task/--criterion.")] = None,
     repo: RepoOpt = None,
-    criterion: Annotated[list[str] | None, typer.Option("--criterion", "-c", help="An acceptance criterion (repeatable). If none: the planner proposes some and you confirm.")] = None,
-    yes: YesOpt = False,
+    criterion: Annotated[list[str] | None, typer.Option("--criterion", "-c", help="An acceptance criterion (repeatable). If none: the planner proposes some, and they become binding only when you approve the plan.")] = None,
     max_iterations: Annotated[int | None, typer.Option(help="Override the iteration limit for this task.")] = None,
     model: Annotated[str | None, typer.Option(help="Pin a model alias for every invocation (bypasses routing).")] = None,
     effort: Annotated[str | None, typer.Option(help="Pin an effort level: low, medium, high, xhigh, max.")] = None,
 ) -> None:
-    """Start an engineering task in an isolated git worktree and run the loop until it needs you."""
+    """Start a task in an isolated git worktree: investigate the code and stop for your approval of the plan. Nothing is implemented before you approve."""
     if ticket and (task or criterion):
         raise ConfigError("--ticket supplies the description and acceptance criteria; drop --task/--criterion (edit the ticket instead)")
     if not ticket and not task:
@@ -255,13 +267,7 @@ def run(
     typer.echo(f"Task {created.task_id} on branch {created.branch}\nWorktree: {created.worktree_path}")
     if ticket_id:
         typer.echo(f"Ticket: {ticket_id} ({len(criteria)} binding acceptance criteria)")
-    try:
-        finished = orch.run(created.task_id, _confirm_criteria(yes))
-    except KeyboardInterrupt:
-        typer.secho(f"\nInterrupted. {created.task_id} is recorded as FAILED (interrupted); the worktree is kept.", fg=typer.colors.YELLOW)
-        typer.echo(f"  inspect: auto-mate task show {created.task_id}\n  resume:  auto-mate resume {created.task_id}")
-        raise typer.Exit(130) from None
-    raise typer.Exit(_print_outcome(session, finished))
+    _foreground(session, created.task_id, lambda: orch.run(created.task_id))
 
 
 @task_app.command("show")
@@ -272,18 +278,18 @@ def task_show(ctx: typer.Context, task_id: str, repo: RepoOpt = None) -> None:
     orch = _orchestrator(session)
     t = session.store.get_task(task_id)
     typer.echo(f"Task {t.task_id}  [{_status(t.status)}]  project {session.project.slug}")
-    typer.echo(f"  requirement: {t.task_description}")
+    typer.echo(f"  requirement: {_safe(t.task_description)}")
     for c in t.acceptance_criteria:
-        typer.echo(f"    - {c}")
+        typer.echo(f"    - {_safe(c)}")
     typer.echo(f"  branch {t.branch}  base {t.base_sha}\n  worktree {t.worktree_path}")
     if t.ticket_id:
         typer.echo(f"  ticket: {t.ticket_id}")
     typer.echo(f"  iteration {t.current_iteration}/{t.maximum_iterations}  approval: {t.approval_status.value}  created {_when(t.created_at)}")
     if t.failure_reason:
-        typer.echo(f"  {t.failure_class}: {t.failure_reason}")
+        typer.echo(f"  {t.failure_class}: {_safe(t.failure_reason)}")
     typer.echo("\nTimeline:")
     for tr in session.store.transitions(task_id):
-        typer.echo(f"  {_when(tr.at)}  {tr.from_status.value if tr.from_status else '-':<18} -> {tr.to_status.value:<18} {tr.reason or ''}")
+        typer.echo(f"  {_when(tr.at)}  {tr.from_status.value if tr.from_status else '-':<18} -> {tr.to_status.value:<18} {_safe(tr.reason or '')}")
     its = session.store.list_iterations(task_id)
     if its:
         typer.echo("\nIterations:\n" + _table(["#", "implementation", "verification", "score", "completed"],
@@ -306,26 +312,26 @@ def task_iteration(ctx: typer.Context, task_id: str, number: int, repo: RepoOpt 
     view = reports.load_iteration(session.project.task_dir(session.cfg, task_id), it)
     typer.echo(f"Iteration {number}: implementation={it.implementation_status} verification={it.verification_status} score={it.evaluation_score}")
     if view.claims:
-        typer.echo(f"\nImplementer claims (unverified): {view.claims.summary}")
+        typer.echo(f"\nImplementer claims (unverified): {_safe(view.claims.summary)}")
     if view.verification:
         typer.echo("\nChecks:\n" + _table(["check", "kind", "required", "status", "exit", "log"],
             [[c.name, c.kind, "yes" if c.required else "no", c.status.value, str(c.exit_code), c.output_path or "-"] for c in view.verification.checks]))  # fmt: skip
         if view.verification.review:
-            typer.echo(f"\nVerifier: {view.verification.review.summary}")
+            typer.echo(f"\nVerifier: {_safe(view.verification.review.summary)}")
         elif view.verification.review_error:
-            typer.echo(f"\nVerifier review unavailable: {view.verification.review_error}")
+            typer.echo(f"\nVerifier review unavailable: {_safe(view.verification.review_error)}")
     if view.evaluation:
         ev = view.evaluation
         typer.echo(f"\nScore {ev.total_score:.1f} -> {ev.recommendation}")
         typer.echo(_table(["criterion", "score", "source"], [[k, f"{v:.0f}", ev.score_sources[k]] for k, v in ev.criterion_scores.items()]))
         typer.echo("\nGates:\n" + _table(["gate", "result", "detail"], [[g.name, "PASS" if g.passed else "FAIL", g.detail] for g in ev.gates]))
         if ev.feedback.items:
-            typer.echo(f"\nFeedback sent to the next iteration ({ev.feedback.summary}):")
+            typer.echo(f"\nFeedback sent to the next iteration ({_safe(ev.feedback.summary)}):")
             for f in ev.feedback.items:
-                typer.echo(f"  - {f.problem}" + (f" [{f.file}]" if f.file else ""))
+                typer.echo(f"  - {_safe(f.problem)}" + (f" [{_safe(f.file)}]" if f.file else ""))
                 for label, value in (("expected", f.expected), ("actual", f.actual), ("try", f.suggestion)):
                     if value:
-                        typer.echo(f"      {label}: {value[:300]}")
+                        typer.echo(f"      {label}: {_safe(value[:300])}")
     for e in (e for e in session.store.list_executions(task_id) if e.iteration_id == it.iteration_id):
         typer.echo(f"\n{e.agent_role.value} log: {e.output_reference}")
 
@@ -358,7 +364,7 @@ def history(
 
 def _history_row(slug: str, t: Task) -> list[str]:
     score = f"{t.final_result.score:.0f}" if t.final_result and t.final_result.score is not None else "-"
-    return [t.task_id, slug, _status(t.status), f"{t.current_iteration}/{t.maximum_iterations}", score, _when(t.created_at), t.task_description[:60]]
+    return [t.task_id, slug, _status(t.status), f"{t.current_iteration}/{t.maximum_iterations}", score, _when(t.created_at), _safe(t.task_description[:60])]
 
 
 @app.command()
@@ -428,15 +434,15 @@ def resume(ctx: typer.Context, task_id: str, repo: RepoOpt = None, yes: YesOpt =
     session = _open_for_task(ctx, task_id, repo)
     orch = _orchestrator(session)
     info = orch.inspect_for_resume(task_id)
-    typer.echo(f"Task {task_id} stopped in {info.interrupted_phase.value} (iteration {info.iteration}): {info.failure_class}: {info.failure_reason}")
+    typer.echo(f"Task {task_id} stopped in {info.interrupted_phase.value} (iteration {info.iteration}): {info.failure_class}: {_safe(info.failure_reason)}")
     typer.echo(f"Worktree changes right now: {len(info.git.files_changed)} file(s)")
     for f in info.git.files_changed[:15]:
-        typer.echo(f"  {f}")
+        typer.echo(f"  {_safe(f)}")
     for e in info.recent_executions:
         typer.echo(f"  last {e.agent_role.value}: {e.execution_status.value} (exit {e.exit_code})")
     if not yes and not typer.confirm("Resume from there? Partial work is kept and the agent is told what happened.", default=False):
         raise typer.Exit(1)
-    done = orch.resume(task_id, _confirm_criteria(yes))
+    done = orch.resume(task_id)
     raise typer.Exit(_print_outcome(session, done))
 
 
@@ -457,6 +463,80 @@ def smoke_test(ctx: typer.Context) -> None:
     result = run_smoke(make_executor(cfg))
     typer.secho("Claude Code integration works.", fg=typer.colors.GREEN, bold=True)
     typer.echo(f"  model={result.model} effort={result.effort} cost~${result.cost_usd or 0:.4f} time={result.duration_seconds:.1f}s")
+
+
+# --------------------------------------------------------------------- plan
+
+
+def _plan_session(ctx: typer.Context, task_id: str, repo: Path | None) -> tuple[Session, Orchestrator]:
+    session = _open_for_task(ctx, task_id, repo)
+    return session, _orchestrator(session)
+
+
+@plan_app.command("show")
+@guarded
+def plan_show(ctx: typer.Context, task_id: str, repo: RepoOpt = None) -> None:
+    """Print the latest investigation report: the evidence, impact, security assessment, proposed changes and scope."""
+    session, orch = _plan_session(ctx, task_id, repo)
+    t = session.store.get_task(task_id)
+    if not t.plan_version:
+        raise ConfigError(f"task {task_id} has no investigation yet (it is {t.status.value}); `auto-mate task show {task_id}` explains why")
+    path = reports.investigation_md(session.project.task_dir(session.cfg, task_id), t.plan_version)
+    typer.echo(_safe(path.read_text()))
+    request = orch.scope_request(task_id)
+    if request is not None:
+        typer.secho(f"Scope request (iteration {request.iteration}): the implementer went beyond the approved plan.", fg=typer.colors.YELLOW, bold=True)
+        for f in request.files:
+            typer.echo(f"  outside scope: {_safe(f)}")
+        for r in request.reasons:
+            typer.echo(f"  implementer said: {_safe(r)}")
+    typer.echo(f"({path}; status {t.status.value}; {'approved ' + _when(t.plan_approved_at) if t.plan_approved_at else 'not approved'})")
+
+
+@plan_app.command("approve")
+@guarded
+def plan_approve(ctx: typer.Context, task_id: str, repo: RepoOpt = None, yes: YesOpt = False) -> None:
+    """Approve exactly the investigation `plan show` prints, then run the loop. Asks first (default: No)."""
+    session, orch = _plan_session(ctx, task_id, repo)
+    report = orch.proposal(task_id)
+    t = session.store.get_task(task_id)
+    request = orch.scope_request(task_id)
+    typer.echo(f"Investigation v{t.plan_version} of {task_id}: {len(report.current_behavior)} observations, "
+               f"{len(report.discrepancies)} discrepancies ({sum(d.relevant_to_request for d in report.discrepancies)} relevant), "
+               f"{sum(a.level == 'high' for a in report.impact)} high-impact area(s), {len(report.plan.steps)} step(s)")  # fmt: skip
+    typer.echo("Acceptance criteria" + (" (yours)" if t.acceptance_criteria else " proposed by the planner (binding once you approve)") + ":")
+    for c in report.plan.acceptance_criteria:
+        typer.echo(f"  - {_safe(c)}")
+    if request is not None:
+        typer.echo("You are being asked to EXTEND the approved scope with these files the implementer already changed:")
+        for f in request.files:
+            typer.echo(f"  + {_safe(f)}")
+    else:
+        typer.echo(f"Files in scope ({len(report.files_in_scope)}); changes outside them will stop the run and ask you again:")
+        for f in report.files_in_scope[:20]:
+            typer.echo(f"  {_safe(f)}")
+    typer.echo(f"Full report: auto-mate plan show {task_id}")
+    if not yes and not typer.confirm("Approve this plan and let the implementer start? (nothing is committed, merged or pushed)", default=False):
+        typer.echo("Not approved. The task is still waiting for your decision.")
+        raise typer.Exit(1)
+    _foreground(session, task_id, lambda: orch.approve_plan(task_id))
+
+
+@plan_app.command("reject")
+@guarded
+def plan_reject(ctx: typer.Context, task_id: str, reason: Annotated[str, typer.Option("--reason", help="Why the plan is not accepted.")], repo: RepoOpt = None) -> None:
+    """Decline the investigation. Nothing was implemented (or work stays in the worktree until `clean`); the task is cancelled."""
+    session, orch = _plan_session(ctx, task_id, repo)
+    done = orch.reject_plan(task_id, reason)
+    typer.echo(f"Task {task_id} is {done.status.value} (plan rejected).")
+
+
+@plan_app.command("revise")
+@guarded
+def plan_revise(ctx: typer.Context, task_id: str, feedback: Annotated[str, typer.Option("--feedback", help="What the planner should change or look at again.")], repo: RepoOpt = None) -> None:
+    """Ask the planner to investigate again with your feedback. The result is a new version you must approve."""
+    session, orch = _plan_session(ctx, task_id, repo)
+    _foreground(session, task_id, lambda: orch.revise_plan(task_id, feedback))
 
 
 # ------------------------------------------------------------------- tickets
@@ -499,7 +579,7 @@ def ticket_list(ctx: typer.Context, repo: RepoOpt = None) -> None:
         return
     typer.echo(_table(["ticket", "kind", "priority", "status", "plane", "title"], [
         [t.ticket_id, t.kind, t.priority, ticket_status(session.store.tasks_for_ticket(t.ticket_id)),
-         next((f"#{r.sequence_id}" if r.sequence_id else "yes" for r in t.external if r.system == "plane"), "-"), t.title[:60]]
+         next((f"#{r.sequence_id}" if r.sequence_id else "yes" for r in t.external if r.system == "plane"), "-"), _safe(t.title[:60])]
         for t in tickets
     ]))  # fmt: skip
 
@@ -511,7 +591,7 @@ def ticket_show(ctx: typer.Context, ticket_id: str, repo: RepoOpt = None) -> Non
     session = _open_for_ticket(ctx, ticket_id, repo)
     t = TicketStore(session.project.tickets_dir).get(ticket_id)
     tasks = session.store.tasks_for_ticket(ticket_id)
-    typer.echo(f"{t.ticket_id}  [{ticket_status(tasks)}]  {t.kind}, priority {t.priority}\n  {t.title}\n\n{t.summary}")
+    typer.echo(f"{t.ticket_id}  [{ticket_status(tasks)}]  {t.kind}, priority {t.priority}\n  {_safe(t.title)}\n\n{_safe(t.summary)}")
     if t.kind == "bug":
         typer.echo("\nSteps to reproduce:\n" + "\n".join(f"  {n}. {s}" for n, s in enumerate(t.repro_steps, 1)))
         typer.echo(f"Expected: {t.expected_behavior}\nActual:   {t.actual_behavior}")
@@ -543,7 +623,7 @@ def ticket_publish(
     if any(r.system == "plane" for r in ticket.external):
         raise ConfigError(f"ticket {ticket_id} was already published to Plane; refusing to create a duplicate")
     typer.echo(f"Would create a Plane work item:\n  where:    {plane_cfg.base_url}  workspace {plane_cfg.workspace_slug}  project {plane_cfg.project_id}")
-    typer.echo(f"  title:    {ticket.title}\n  priority: {ticket.priority}\n  content:  summary, {len(ticket.acceptance_criteria)} acceptance criteria"
+    typer.echo(f"  title:    {_safe(ticket.title)}\n  priority: {ticket.priority}\n  content:  summary, {len(ticket.acceptance_criteria)} acceptance criteria"
                + (", reproduction" if ticket.kind == "bug" else "") + f"\n  api key:  ${plane_cfg.api_key_env} is {'set' if client.api_key_present() else 'NOT set'}")  # fmt: skip
     if dry_run:
         typer.echo("Dry run: nothing was sent.")

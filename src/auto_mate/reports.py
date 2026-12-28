@@ -7,6 +7,7 @@ database only references.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TypeVar
 
@@ -16,7 +17,9 @@ from auto_mate.evaluation import failed_tests
 from auto_mate.models import (
     AgentExecution,
     Evaluation,
+    Evidence,
     ImplementationReport,
+    InvestigationReport,
     Iteration,
     Plan,
     RunStatus,
@@ -24,7 +27,9 @@ from auto_mate.models import (
     TaskStatus,
     VerificationReport,
 )
+from auto_mate.investigation import count_citations
 from auto_mate.redact import redact
+from auto_mate.textsafe import strip_control
 
 
 def iteration_dir(task_dir: Path, number: int) -> Path:
@@ -33,11 +38,26 @@ def iteration_dir(task_dir: Path, number: int) -> Path:
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(redact(text))
+    path.write_text(strip_control(redact(text)))  # agent/repo text must not be able to spoof what a terminal shows
 
 
 def write_model(path: Path, model: BaseModel) -> None:
     _write(path, model.model_dump_json(indent=2))
+
+
+def investigation_json(task_dir: Path, version: int) -> Path:
+    return task_dir / f"investigation-v{version}.json"
+
+
+def investigation_md(task_dir: Path, version: int) -> Path:
+    return task_dir / f"investigation-v{version}.md"
+
+
+def write_investigation(task_dir: Path, version: int, report: InvestigationReport, task: Task) -> Path:
+    """Versioned artifacts: JSON (hashed, drives the run) and Markdown (what the human reads). Returns the JSON path."""
+    write_model(investigation_json(task_dir, version), report)
+    _write(investigation_md(task_dir, version), render_investigation(task, version, report))
+    return investigation_json(task_dir, version)
 
 
 def write_task(task_dir: Path, task: Task) -> None:
@@ -77,8 +97,55 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
     return "\n".join([line(header), line(["---"] * len(header)), *(line(r) for r in rows)])
 
 
+def _ev(e: Evidence) -> str:
+    return f"`{e.path}:{e.lines}` \"{e.quote}\""
+
+
+def _when(dt: datetime | None) -> str:
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M") if dt else "-"
+
+
+def render_investigation(task: Task, version: int, report: InvestigationReport) -> str:
+    out = [f"# Investigation v{version}: {task.task_id}", "",
+           f"- Request: {task.task_description.splitlines()[0]}", f"- Repository: `{task.repository_path}` at base `{task.base_sha}`",
+           *([f"- Ticket: {task.ticket_id}"] if task.ticket_id else []),
+           f"- Citations: {count_citations(report)}, each checked by the platform against the base commit (path, lines, quote)", ""]  # fmt: skip
+    out += ["## Current behaviour (from the code)", ""]
+    for o in report.current_behavior:
+        out += [f"- {o.statement}", *(f"  - {_ev(e)}" for e in o.evidence)]
+    out += ["", "## Discrepancies (documentation, comments or the request versus the code)", ""]
+    if report.discrepancies:
+        for d in report.discrepancies:
+            out += [f"- **{'RELEVANT' if d.relevant_to_request else 'not relevant to this request'}.** Claimed: {d.claim}",
+                    f"  - claim: {_ev(d.claim_evidence)}", f"  - actually: {d.actual}", *(f"  - {_ev(e)}" for e in d.actual_evidence)]  # fmt: skip
+    else:
+        out += ["_None reported._"]
+    out += ["", "## Impact", "", _table(["area", "impact", "why"], [[a.area, a.level.upper(), a.reason] for a in report.impact])]
+    sec = report.security
+    out += ["", "## Security assessment", "", f"- **Authorization:** {sec.authorization}", f"- **Input handling and injection:** {sec.input_handling}",
+            f"- **Data and secrets:** {sec.data_and_secrets}", f"- **Other risks:** {sec.other_risks}"]  # fmt: skip
+    plan = report.plan
+    out += ["", "## Proposed changes", "", plan.summary, ""]
+    out += [f"{n}. {st.description} _(complexity {st.complexity}; files: {', '.join(st.files) or 'n/a'})_" for n, st in enumerate(plan.steps, 1)]
+    out += ["", f"Overall complexity: **{plan.overall_complexity}**", "", "## Acceptance criteria"
+            + (" (binding once you approve)" if not task.acceptance_criteria else " (yours; binding)"), ""]
+    out += [f"- {c}" for c in plan.acceptance_criteria]
+    out += ["", "## Verification plan and regression risks", ""]
+    out += [f"- verify: {v}" for v in plan.verification_requirements] + [f"- risk: {r}" for r in plan.regression_risks] or ["_None listed._"]
+    out += ["", "## Files in scope (changes outside this list stop the run and need approval again)", ""]
+    out += [f"- `{f}`" for f in report.files_in_scope]
+    out += ["", "## Decision", "", f"Nothing has been changed yet. Review, then: `auto-mate plan approve {task.task_id}`, "
+            f"`auto-mate plan revise {task.task_id} --feedback \"...\"`, or `auto-mate plan reject {task.task_id} --reason \"...\"`.", ""]  # fmt: skip
+    return redact("\n".join(out))
+
+
 def _approval_text(task: Task) -> str:
     match task.status:
+        case TaskStatus.AWAITING_PLAN_APPROVAL:
+            return (
+                "**Investigation complete, waiting for human approval of the plan.** Nothing has been implemented, committed, merged or pushed.\n\n"
+                f"Review: `auto-mate plan show {task.task_id}`, then `auto-mate plan approve {task.task_id}`."
+            )
         case TaskStatus.AWAITING_APPROVAL:
             return (
                 "**Verified, waiting for human approval.** Nothing has been committed, merged or pushed.\n\n"
@@ -97,7 +164,8 @@ def _approval_text(task: Task) -> str:
 
 
 def render_final_report(
-    task: Task, plan: Plan | None, views: list[IterationView], executions: list[AgentExecution]
+    task: Task, plan: Plan | None, views: list[IterationView], executions: list[AgentExecution],
+    investigation: InvestigationReport | None = None,
 ) -> str:
     last = views[-1] if views else None
     ev = last.evaluation if last else None
@@ -111,6 +179,14 @@ def render_final_report(
     out += ["## Original requirement", "", task.task_description, "", "Acceptance criteria:"]
     out += [f"- {c}" for c in task.acceptance_criteria] or ["- (none)"]
 
+    out += ["", "## Investigation and plan approval", ""]
+    if task.plan_version and investigation:
+        state = f"approved {_when(task.plan_approved_at)}" if task.plan_approved_at else "**not approved**"
+        out += [f"- Version {task.plan_version} ({state}); content hash `{(task.plan_hash or '')[:16]}`",
+                f"- {count_citations(investigation)} citations checked against the base commit; {len(investigation.files_in_scope)} files in approved scope",
+                f"- Revisions or scope extensions: {task.plan_version - 1}", f"- Full report: `investigation-v{task.plan_version}.md`"]  # fmt: skip
+    else:
+        out += ["_No investigation was recorded (the task predates plan approval or failed before one existed)._"]
     out += ["", "## Implementation summary", ""]
     out += [last.claims.summary if last and last.claims else "_No implementation report was produced._"]
     if plan:

@@ -150,7 +150,7 @@ def test_child_env_strips_api_keys_and_secret_looking_vars_by_default(fake_cli, 
     for stripped in ("ANTHROPIC_API_KEY", "GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"):
         assert stripped not in child
     assert child["CLAUDE_CODE_OAUTH_TOKEN"] == "oauth" and child["HTTPS_PROXY"] == "http://p"
-    assert child["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+    assert child["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1" and child["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 def test_api_key_auth_mode_keeps_only_the_anthropic_key(fake_cli, log, tmp_path):

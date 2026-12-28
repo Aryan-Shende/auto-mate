@@ -38,6 +38,8 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 | `verification.py` / `evaluation.py` | Run checks / score + gate + feedback | Deterministic results stay separate from AI judgement |
 | `store.py` + `state.py` | Persistence; legal transitions | `transition()` validates and persists atomically |
 | `git.py` | Worktree isolation and inspection | Never touches the user's checkout |
+| `investigation.py` | Verifies every evidence citation against the base commit, compares changed files with the approved scope, hashes the report | The planner's output is checked mechanically, never trusted; the hash is what a human's approval binds to |
+| `textsafe.py` | Strips terminal escapes, `\r` and bidi controls from untrusted text | Reports and CLI output cannot be forged by agent, repo or test output |
 | `tickets.py` | Validated ticket model, per-project file store, derived status | The only way a human interview enters the loop; criteria it carries are binding |
 | `plane.py` | Plane work-item client (stdlib `urllib`) and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
 | `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call |
@@ -45,16 +47,44 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 ## State machine
 
 ```
-CREATED -> PLANNING -> IMPLEMENTING -> VERIFYING -> EVALUATING -> AWAITING_APPROVAL -> COMPLETED
-                           ^   |                       |
-                           |   +--> ITERATING <--------+        any active state -> FAILED | CANCELLED
-                           +--------+
+CREATED -> PLANNING -> AWAITING_PLAN_APPROVAL -> IMPLEMENTING -> VERIFYING -> EVALUATING -> AWAITING_APPROVAL -> COMPLETED
+               ^              |   |                 ^   |                       |
+               +--- revise ---+   |                 |   +--> ITERATING <--------+        any active state -> FAILED | CANCELLED
+                                  +--> VERIFYING    +--------+
 ```
+
+There is no `PLANNING -> IMPLEMENTING` edge: the only ways into implementation start at the human plan gate. A test
+walks the transition table and fails if a route that avoids the gate ever appears.
 
 `IMPLEMENTING -> ITERATING` exists for one case: the implementer's reply was malformed even after its single
 repair attempt, so there is nothing to verify. Terminal states cannot re-enter active execution except through
 the explicit `resume` recovery, which is only legal from `FAILED` into an active phase. Every transition is
 persisted with a timestamp and reason in the `transitions` table.
+
+## The plan gate
+
+1. `run` creates the worktree and starts the planner as a **read-only investigator** (the same permissions as before).
+   Its report (`investigation-vN.json`) holds: what the code does today, each point with `Evidence(path, lines, quote)`;
+   discrepancies where a comment or doc disagrees with the code; the impact on callers, data, tests and docs; a mandatory
+   security assessment; the plan; and `files_in_scope`. The code is the source of truth, so a discrepancy is reported
+   and never silently resolved in favour of a comment.
+2. `AgentRunner` calls `verify_evidence` as a validator. A wrong path, line range or quote is fed back for the single
+   repair attempt the runner already has; a second failure stops the task as `agent_execution` (fail closed).
+   Citations are read with `git show <base_sha>:<path>`, never from a working tree, so they cannot leave the repository
+   and cannot change underneath the check. Size caps bound the work a hostile report can cause.
+3. The task waits in `AWAITING_PLAN_APPROVAL` with `plan_version` and `plan_hash` set and `plan_approved_at` empty.
+   Only `plan approve` (a human at the CLI) sets it. `plan revise` re-runs the investigation with the human's feedback and
+   produces `vN+1`; approval of an older version no longer applies.
+4. Before every implementation run the orchestrator re-reads the report and compares its sha256 with `plan_hash`; a
+   missing or edited file refuses to run. The implementer works under the same permissions as before, and its changes
+   are compared with `files_in_scope`: anything outside it, or an explicit scope request from the implementer, writes
+   `scope-request.json`, withdraws the approval and returns the task to the gate. Approving an extension creates `vN+1`
+   and goes straight to verification of the work already done.
+5. Acceptance criteria: those supplied with the task or ticket stay binding. If there are none, approving the plan
+   is the confirmation of the planner's proposed criteria (this replaces the old criteria prompt and `run --yes`).
+
+What this does not claim: the evidence check proves a quote exists where the report says, not that the model drew the
+right conclusion from it. That is why the human reads the report, and why a discrepancy list is part of it.
 
 ## Failure classes and retries
 

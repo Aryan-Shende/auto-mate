@@ -128,10 +128,13 @@ def test_show_finds_the_owning_project_from_anywhere(env, tmp_path, monkeypatch)
 def test_run_ticket_uses_its_criteria_links_the_task_and_stops_for_approval(env):
     tid = env.ticket_id(ok(env.create()))
     env.executor = FakeExecutor(plan_step(), implement(), review())
-    out = ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
-    assert f"Ticket: {tid} (2 binding acceptance criteria)" in out and "waiting for your approval" in out
+    gate = ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
+    assert f"Ticket: {tid} (2 binding acceptance criteria)" in gate and "Investigation ready" in gate
+    task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", gate).group(1)
+    assert "awaiting plan approval" in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))  # derived while the gate waits
+    out = ok(env.invoke("plan", "approve", task_id, "--repo", str(env.repo), "--yes"))
+    assert "waiting for your approval" in out
 
-    task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", out).group(1)
     prompt = env.executor.requests[0].prompt
     assert "Add a greet function" in prompt and "Ticket " + tid in prompt and "greet(name) returns" in prompt
 
@@ -147,6 +150,7 @@ def test_the_ticket_title_becomes_the_commit_subject_on_approval(env):
     env.executor = FakeExecutor(plan_step(), implement(), review())
     out = ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
     task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", out).group(1)
+    ok(env.invoke("plan", "approve", task_id, "--repo", str(env.repo), "--yes"))
     ok(env.invoke("approve", task_id, "--repo", str(env.repo), "--yes", "--commit"))
     assert run_git(env.repo, "log", "-1", "--format=%s", f"auto-mate/{task_id}") == "Add a greet function"
     assert "done" in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))
@@ -180,8 +184,10 @@ def test_run_never_picks_up_a_ticket_from_another_project(env, tmp_path):
 
 def test_existing_flow_without_tickets_is_unchanged(env):
     env.executor = FakeExecutor(plan_step(), implement(), review())
-    out = ok(env.invoke("run", "--repo", str(env.repo), "--task", "Add a greet(name) function to the pkg package", *[x for c in CRITERIA for x in ("-c", c)]))
-    assert "Ticket:" not in out and "waiting for your approval" in out
+    gate = ok(env.invoke("run", "--repo", str(env.repo), "--task", "Add a greet(name) function to the pkg package", *[x for c in CRITERIA for x in ("-c", c)]))
+    task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", gate).group(1)
+    out = ok(env.invoke("plan", "approve", task_id, "--repo", str(env.repo), "--yes"))
+    assert "Ticket:" not in gate and "Ticket:" not in out and "waiting for your approval" in out
 
 
 # --------------------------------------------------------------- Plane publish

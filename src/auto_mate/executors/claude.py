@@ -169,6 +169,7 @@ class ClaudeCodeExecutor(Executor):
             elif name == "CLAUDE_CODE_OAUTH_TOKEN" or not SECRET_ENV_NAME.search(name):
                 env[name] = value
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"  # every invocation is a fresh, stateless context
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  # agents run python too; keep bytecode out of the worktree
         return env
 
     # -------------------------------------------------------------- execution

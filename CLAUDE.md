@@ -8,7 +8,7 @@ This file is for sessions working on this repository. The platform's own agents 
 
 ## What this is
 
-A local-first engineering loop driven by Claude Code: plan, implement, verify, evaluate, then a human approves. It
+A local-first engineering loop driven by Claude Code: investigate, a human approves the plan, implement, verify, evaluate, then a human approves the result. It
 works in isolated git worktrees and never merges, pushes or deploys on its own. See `README.md` for usage and
 `docs/architecture.md` for the design and trust boundaries.
 

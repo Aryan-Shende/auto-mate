@@ -191,6 +191,8 @@ def ticket_status(tasks: list[Task]) -> str:
         return "done"
     if any(t.status is TaskStatus.AWAITING_APPROVAL for t in tasks):
         return "awaiting approval"
+    if any(t.status is TaskStatus.AWAITING_PLAN_APPROVAL for t in tasks):
+        return "awaiting plan approval"
     if any(t.status.active or t.status is TaskStatus.CREATED for t in tasks):
         return "in progress"
     if tasks:

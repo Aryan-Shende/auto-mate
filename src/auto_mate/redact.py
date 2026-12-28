@@ -19,7 +19,7 @@ _PATTERNS = [
 ]
 # KEY=value style assignments whose name looks secret-bearing.
 _ASSIGNMENT = re.compile(
-    r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*([=:])\s*(\S+)"
+    r"(?i)\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)[A-Z0-9_]*)\s*([=:])\s*(?=\S*[A-Za-z0-9])(\S+)"  # a value must contain a word character: markdown `**secrets:** x` is not an assignment
 )
 
 SECRET_ENV_NAME = re.compile(r"(?i)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AWS_|GOOGLE_APPLICATION)")

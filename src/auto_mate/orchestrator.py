@@ -13,7 +13,7 @@ import secrets
 import signal
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,6 +35,7 @@ from auto_mate.errors import (
     AutoMateError,
 )
 from auto_mate.evaluation import evaluate
+from auto_mate.investigation import extended, file_hash, files_outside_scope, verify_evidence
 from auto_mate.executors.base import Executor
 from auto_mate.locks import FileLock, is_locked
 from auto_mate.loop import Action, Decision, LoopController
@@ -49,10 +50,12 @@ from auto_mate.models import (
     FinalResult,
     GitSnapshot,
     ImplementationReport,
+    InvestigationReport,
     Iteration,
     Model,
     Plan,
     RunStatus,
+    ScopeRequest,
     Task,
     TaskStatus,
     VerificationReport,
@@ -71,8 +74,6 @@ from auto_mate.session import Session
 from auto_mate.verification import run_checks
 
 log = logging.getLogger(__name__)
-
-ConfirmCriteria = Callable[[list[str]], list[str] | None]
 
 # Failures a human may deliberately resume. Exhausting the iteration budget is not resumable.
 RESUMABLE = frozenset(
@@ -113,7 +114,8 @@ class _Run:
     task_dir: Path
     context: str
     begin: str
-    confirm: ConfirmCriteria | None = None
+    revision: str = ""  # the human's change request (and any scope note) for a re-investigation
+    report: InvestigationReport | None = None  # the approved investigation (always set when implementing)
     plan: Plan | None = None
     failures: list[frozenset[str]] = field(default_factory=list)
     feedback: Feedback | None = None
@@ -200,8 +202,9 @@ class Orchestrator:
         task = self.store.get_task(task_id)
         task_dir = self._task_dir(task_id)
         reports.write_task(task_dir, task)
+        investigation = reports.load_model(reports.investigation_json(task_dir, task.plan_version), InvestigationReport) if task.plan_version else None
         text = reports.render_final_report(
-            task, reports.load_model(task_dir / "plan.json", Plan), self._views(task_id), self.store.list_executions(task_id)
+            task, reports.load_model(task_dir / "plan.json", Plan), self._views(task_id), self.store.list_executions(task_id), investigation
         )
         return reports.write_final_report(task_dir, text)
 
@@ -247,13 +250,16 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ run
 
-    def run(self, task_id: str, confirm_criteria: ConfirmCriteria | None = None) -> Task:
+    def run(self, task_id: str) -> Task:
+        """Investigate the request and stop at the human plan gate. Nothing is implemented until a human approves."""
         task = self.store.get_task(task_id)
         if task.status is not TaskStatus.CREATED:
             raise InvalidTransition(f"task {task_id} is {task.status.value}; only a CREATED task can be run (use `resume` after a failure)")
-        return self._drive(task, "plan", confirm_criteria, resuming=False)
+        return self._drive(task, "plan")
 
-    def _drive(self, task: Task, begin: str, confirm: ConfirmCriteria | None, *, resuming: bool) -> Task:
+    def _drive(self, task: Task, begin: str, *, resuming: bool = False, revision: str = "") -> Task:
+        if begin != "plan":
+            self._approved_report(task)  # fail closed before taking the lock or touching anything
         lock = FileLock(self._lock_path(task.task_id))
         if not lock.acquire():
             raise AutoMateError(f"task {task.task_id} is already running in another process")
@@ -264,7 +270,7 @@ class Orchestrator:
         run: _Run | None = None
         try:
             self.store.update_task(task.task_id, pid=os.getpid())
-            run = self._load_run(task, begin, confirm, resuming)
+            run = self._load_run(task, begin, resuming, revision)
             with _sigterm_cancels():
                 self._execute(run)
         except BaseException as exc:
@@ -277,14 +283,16 @@ class Orchestrator:
             lock.release()
         return self.store.get_task(task.task_id)
 
-    def _load_run(self, task: Task, begin: str, confirm: ConfirmCriteria | None, resuming: bool) -> _Run:
+    def _load_run(self, task: Task, begin: str, resuming: bool, revision: str) -> _Run:
         task_dir = self._task_dir(task.task_id)
         finished = [
             t for t in self.store.list_tasks([TaskStatus.COMPLETED, TaskStatus.FAILED, TaskStatus.CANCELLED], limit=20)
             if t.task_id != task.task_id
         ]  # fmt: skip
-        run = _Run(task, task_dir, render_context(self.session.project, self.cfg.context, finished), begin, confirm)
-        run.plan = reports.load_model(task_dir / "plan.json", Plan)
+        run = _Run(task, task_dir, render_context(self.session.project, self.cfg.context, finished), begin, revision)
+        if begin != "plan":
+            run.report = self._approved_report(task)
+            run.plan = run.report.plan.model_copy(update={"acceptance_criteria": task.acceptance_criteria})
         views = self._views(task.task_id)
         done = views if begin == "new_iteration" else views[:-1]  # the iteration in progress has no verdict yet
         run.failures = [self._signature(v) for v in done]
@@ -309,31 +317,29 @@ class Orchestrator:
         run.task = self.store.transition(run.task.task_id, target, reason or ("resumed" if recovery else None), recovery=recovery, **extra)
 
     def _execute(self, run: _Run) -> None:
-        begin = run.begin
-        if begin == "plan":
-            self._plan(run)
-            begin = "new_iteration"
-        self._iterate(run, begin)
+        if run.begin == "plan":
+            self._investigate(run)  # ends at the human gate: this process stops here
+        else:
+            self._iterate(run, run.begin)
 
-    def _plan(self, run: _Run) -> None:
+    def _investigate(self, run: _Run) -> None:
         self._enter(run, TaskStatus.PLANNING)
         task = run.task
+        assert task.base_sha
         run.role = AgentRole.PLANNER
         route = route_planner(self.cfg.routing, task.task_description, task.acceptance_criteria)
-        plan = self.planner.plan(task, run.context, route, run.worktree, run.task_dir / "planner.log")
-        criteria = task.acceptance_criteria
-        if not criteria:  # never accept silently invented criteria: a human confirms them
-            confirmed = run.confirm(plan.acceptance_criteria) if run.confirm else None
-            if not confirmed:
-                raise Cancelled("acceptance criteria were not confirmed; re-run with --criterion, or --yes to accept the planner's")
-            try:
-                criteria = Task.model_validate({**task.model_dump(), "acceptance_criteria": confirmed}).acceptance_criteria
-            except ValidationError as exc:
-                raise ConfigError("invalid acceptance criteria: " + "; ".join(e["msg"] for e in exc.errors())) from exc
-            run.task = self.store.update_task(task.task_id, acceptance_criteria=criteria)
-        plan = plan.model_copy(update={"acceptance_criteria": criteria})
-        reports.write_model(run.task_dir / "plan.json", plan)
-        run.plan = plan
+        report = self.planner.investigate(
+            task, run.context, route, run.worktree, run.task_dir / "planner.log",
+            lambda r: verify_evidence(r, run.worktree, task.base_sha or ""), run.revision,
+        )  # fmt: skip
+        if task.acceptance_criteria:  # criteria you supplied are binding: the planner cannot reword or drop them
+            report = report.model_copy(update={"plan": report.plan.model_copy(update={"acceptance_criteria": task.acceptance_criteria})})
+        version = (task.plan_version or 0) + 1
+        path = reports.write_investigation(run.task_dir, version, report, task)
+        run.task = self.store.transition(
+            task.task_id, TaskStatus.AWAITING_PLAN_APPROVAL, f"investigation v{version} is ready for review",
+            plan_version=version, plan_hash=file_hash(path), plan_approved_at=None,
+        )  # fmt: skip
 
     def _impl_route(self, run: _Run) -> Route:
         assert run.plan
@@ -387,6 +393,11 @@ class Orchestrator:
                     begin = "new_iteration"
                     continue
                 reports.write_model(idir / "implementation.json", claims)
+                assert run.report is not None and run.task.base_sha
+                outside = files_outside_scope(git.snapshot(run.worktree, run.task.base_sha).files_changed, run.report.files_in_scope)
+                if outside or claims.scope_change:  # the approved plan no longer covers this work: a human decides
+                    self._request_scope(run, iteration_id, number, outside, claims.scope_change)
+                    return
                 self.store.update_iteration(iteration_id, implementation_status="completed")
                 begin = "verify"
 
@@ -472,6 +483,115 @@ class Orchestrator:
             task_id, target, decision.reason, failure_class=fc.value, failure_reason=decision.reason,
             final_result=self._final_result(current, target),
         )  # fmt: skip
+
+    # -------------------------------------------------------- the plan gate
+
+    def _approved_report(self, task: Task) -> InvestigationReport:
+        """The investigation a human approved, re-checked against its hash. Implementation never starts without it."""
+        if task.plan_approved_at is None or task.plan_version is None or task.plan_hash is None:
+            raise ConfigError(
+                f"task {task.task_id} has no approved plan (it predates plan approval, or approval was withdrawn); "
+                "start a new task, or approve its plan with `auto-mate plan approve`"
+            )
+        path = reports.investigation_json(self._task_dir(task.task_id), task.plan_version)
+        if not path.exists() or file_hash(path) != task.plan_hash:
+            raise ConfigError(f"the approved investigation of task {task.task_id} changed on disk after it was approved; refusing to implement")
+        return InvestigationReport.model_validate_json(path.read_text())
+
+    def _proposed(self, task: Task) -> tuple[InvestigationReport, Path]:
+        """The investigation awaiting a decision, checked against the hash recorded when it was proposed."""
+        if task.status is not TaskStatus.AWAITING_PLAN_APPROVAL or task.plan_version is None or task.plan_hash is None:
+            raise InvalidTransition(f"task {task.task_id} is {task.status.value}; there is no plan waiting for a decision")
+        path = reports.investigation_json(self._task_dir(task.task_id), task.plan_version)
+        if not path.exists() or file_hash(path) != task.plan_hash:
+            raise ConfigError(f"the investigation of task {task.task_id} changed on disk after it was proposed; run `plan revise` to produce a fresh one")
+        return InvestigationReport.model_validate_json(path.read_text()), path
+
+    def proposal(self, task_id: str) -> InvestigationReport:
+        """The investigation waiting for a decision (hash-checked)."""
+        return self._proposed(self.store.get_task(task_id))[0]
+
+    def _gate_came_from(self, task_id: str) -> TaskStatus | None:
+        return next((t.from_status for t in reversed(self.store.transitions(task_id)) if t.to_status is TaskStatus.AWAITING_PLAN_APPROVAL), None)
+
+    def scope_request(self, task_id: str) -> ScopeRequest | None:
+        """What the implementer did beyond the approved plan, if that is why the task is waiting."""
+        task = self.store.get_task(task_id)
+        if task.status is not TaskStatus.AWAITING_PLAN_APPROVAL or self._gate_came_from(task_id) is not TaskStatus.IMPLEMENTING:
+            return None
+        return reports.load_model(self._task_dir(task_id) / "scope-request.json", ScopeRequest)
+
+    def _request_scope(self, run: _Run, iteration_id: int, number: int, files: list[str], reasons: list[str]) -> None:
+        request = ScopeRequest(iteration=number, files=files, reasons=reasons)
+        reports.write_model(run.task_dir / "scope-request.json", request)
+        self.store.update_iteration(iteration_id, implementation_status="scope_exceeded", verification_status="skipped")
+        what = f"{len(files)} file(s) outside the approved scope" if files else "needs beyond the approved plan"
+        run.task = self.store.transition(
+            run.task.task_id, TaskStatus.AWAITING_PLAN_APPROVAL, f"iteration {number}: implementer reported {what}", plan_approved_at=None
+        )  # approval is withdrawn: the approved plan no longer covers the work in the worktree
+
+    def approve_plan(self, task_id: str) -> Task:
+        """A human approves exactly the investigation they were shown (by hash); then the loop runs in this process."""
+        task = self.store.get_task(task_id)
+        report, _ = self._proposed(task)
+        assert task.plan_version is not None
+        came_from = self._gate_came_from(task_id)
+        fields: dict[str, object] = {}
+        criteria = task.acceptance_criteria
+        if not criteria:  # the planner's proposed criteria become binding only now, because a human approved them
+            try:
+                criteria = Task.model_validate({**task.model_dump(), "acceptance_criteria": report.plan.acceptance_criteria}).acceptance_criteria
+            except ValidationError as exc:
+                raise ConfigError("the proposed acceptance criteria are invalid: " + "; ".join(e["msg"] for e in exc.errors()) + "; use `plan revise`") from exc
+            fields["acceptance_criteria"] = criteria
+        begin = "new_iteration" if task.current_iteration == 0 else "implement"
+        if came_from is TaskStatus.IMPLEMENTING:
+            request = self.scope_request(task_id)
+            if request is None or not request.files:
+                raise InvalidTransition(
+                    "the implementer reported needs beyond the approved plan but changed no files outside it: nothing to extend. "
+                    "Use `auto-mate plan revise --feedback ...` to re-plan, or `plan reject`."
+                )
+            report = extended(report, request.files)  # a new version: the human is approving a larger scope
+            version = task.plan_version + 1
+            path = reports.write_investigation(self._task_dir(task_id), version, report, task)
+            fields.update(plan_version=version, plan_hash=file_hash(path))
+            begin = "verify"  # the work is already in the worktree
+            iteration = next(i for i in self.store.list_iterations(task_id) if i.iteration_number == request.iteration)
+            assert iteration.iteration_id is not None
+            self.store.update_iteration(iteration.iteration_id, implementation_status="completed", verification_status="pending")
+        approved_plan = report.plan.model_copy(update={"acceptance_criteria": criteria})
+        reports.write_model(self._task_dir(task_id) / "plan.json", approved_plan)
+        self.store.update_task(task_id, plan_approved_at=utcnow(), **fields)
+        return self._drive(self.store.get_task(task_id), begin)
+
+    def reject_plan(self, task_id: str, reason: str) -> Task:
+        task = self.store.get_task(task_id)
+        self._proposed(task)
+        why = f"plan rejected by human: {reason}"
+        task = self.store.transition(
+            task_id, TaskStatus.CANCELLED, why, failure_class=FailureClass.USER_CANCELLATION.value, failure_reason=why,
+            final_result=self._final_result(task, TaskStatus.CANCELLED),
+        )  # fmt: skip
+        self.write_reports(task_id)
+        return task
+
+    def revise_plan(self, task_id: str, feedback: str) -> Task:
+        """Ask the planner to investigate again with the human's feedback; ends at the gate again, as a new version."""
+        feedback = feedback.strip()
+        if not 1 <= len(feedback) <= 2000:
+            raise ConfigError("revision feedback must be between 1 and 2000 characters")
+        task = self.store.get_task(task_id)
+        self._proposed(task)
+        note = f"The human reviewing your report asks for this change:\n{feedback}"
+        request = self.scope_request(task_id)
+        if request is not None:
+            note += (
+                f"\n\nAlso: while implementing, the implementer changed these files outside the approved scope: {request.files or 'none'} "
+                f"and reported: {request.reasons or 'nothing further'}. The worktree holds that in-progress work; describe and cite the ORIGINAL "
+                f"code at commit {task.base_sha} (read it with `git show {task.base_sha}:<path>`), and plan to include what is genuinely needed."
+            )
+        return self._drive(task, "plan", revision=note)
 
     # ------------------------------------------------------- human decisions
 
@@ -574,8 +694,8 @@ class Orchestrator:
             recent_executions=self.store.list_executions(task_id)[-3:],
         )  # fmt: skip
 
-    def resume(self, task_id: str, confirm_criteria: ConfirmCriteria | None = None) -> Task:
+    def resume(self, task_id: str) -> Task:
         """Explicit recovery. Always inspects repository and execution state first; the caller shows
         ``inspect_for_resume`` to the human and only calls this after they agree."""
         info = self.inspect_for_resume(task_id)
-        return self._drive(self.store.get_task(task_id), _PHASE_BEGIN[info.interrupted_phase], confirm_criteria, resuming=True)
+        return self._drive(self.store.get_task(task_id), _PHASE_BEGIN[info.interrupted_phase], resuming=True)

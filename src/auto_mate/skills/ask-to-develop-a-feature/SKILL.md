@@ -98,14 +98,21 @@ Run `auto-mate ticket publish <id> --repo "<repository root>" --dry-run`.
 ## 6. Hand-off to the loop
 
 Ask whether to run it now with the orchestrator. Be clear about what that means: it spends Claude usage, takes
-minutes, works in an isolated git worktree on its own branch, stops for the user's approval, and never merges or pushes.
+minutes, works in an isolated git worktree on its own branch, and **stops twice for the user's decision**: first on
+an investigation and plan (nothing is changed before that), later on the finished result. It never merges or pushes.
 
 - **Yes:** first run `git status --short`. The loop refuses a dirty checkout, so if anything is listed, tell the user
   to commit or stash it and stop here. Otherwise run
-  `auto-mate run --ticket <id> --repo "<repository root>"` with the Bash tool in the background, and report
-  the outcome when it finishes. It is deliberately not pre-approved: expect a permission prompt. If it ends waiting
-  for approval, show the user the review and approve commands from its output. Do not approve on their behalf unless
-  they tell you to; `auto-mate approve` has its own confirmations.
+  `auto-mate run --ticket <id> --repo "<repository root>"` with the Bash tool in the background. It is deliberately
+  not pre-approved: expect a permission prompt. The run ends at the **plan gate**: the planner read the real code
+  and wrote an investigation (what the code does today, where comments or docs disagree with it, impact, security,
+  proposed changes, files in scope). Summarise it for the user, and where it lists discrepancies or security
+  concerns, say so first. Then show them the commands and let them choose:
+  `auto-mate plan show <id>` (full report), `auto-mate plan approve <id>`, `auto-mate plan revise <id> --feedback "..."`
+  or `auto-mate plan reject <id> --reason "..."`.
+- **Never approve a plan, or the final result, on the user's behalf.** `auto-mate plan approve` and
+  `auto-mate approve` are not pre-approved here and each asks the user to confirm. Only the user's own explicit
+  instruction in this conversation to run one of them, for that task, lets you run it.
 - **No:** print `auto-mate run --ticket <id>` so they can start it later.
 
 ## Never

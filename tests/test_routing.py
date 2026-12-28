@@ -7,6 +7,7 @@ import pytest
 from auto_mate.config import RoutingConfig
 from auto_mate.models import Effort, Plan, PlanStep, Tier
 from auto_mate.routing import (
+    Route,
     failure_signature,
     route_implementer,
     route_planner,
@@ -79,3 +80,29 @@ def test_verifier_is_never_weaker_than_the_implementer():
 def test_failure_signature_is_order_insensitive_and_distinguishes_kinds():
     assert failure_signature(["a", "b"], ["g"]) == failure_signature(["b", "a"], ["g"])
     assert failure_signature(["x"], []) != failure_signature([], ["x"])
+
+
+# ------------------------------------------------------------ the security floor
+
+
+def test_the_investigation_never_runs_below_the_security_floor_even_if_the_planner_floor_is_lower():
+    low_planner = RoutingConfig(planner_floor=Tier.ECONOMY, security_floor=Tier.STANDARD)
+    assert route_planner(low_planner, "small task", ["a"]).tier is Tier.STANDARD
+    assert route_planner(RoutingConfig(planner_floor=Tier.ECONOMY, security_floor=Tier.ECONOMY), "small task", ["a"]).tier is Tier.ECONOMY  # opt-out is explicit
+    assert route_planner(RoutingConfig(planner_floor=Tier.STANDARD, security_floor=Tier.DEEP), "small task", ["a"]).tier is Tier.DEEP
+
+
+def test_the_verifier_is_at_least_the_implementer_and_at_least_the_security_floor():
+    economy = Route(tier=Tier.ECONOMY, effort=None, reason="x")
+    deep = Route(tier=Tier.DEEP, effort=None, reason="x")
+    assert route_verifier(CFG, economy).tier is Tier.STANDARD and "security floor" in route_verifier(CFG, economy).reason
+    assert route_verifier(CFG, deep).tier is Tier.DEEP and "security floor" not in route_verifier(CFG, deep).reason  # already above it
+    no_floor = RoutingConfig(security_floor=Tier.ECONOMY)
+    assert route_verifier(no_floor, economy).tier is Tier.ECONOMY
+    assert route_verifier(RoutingConfig(security_floor=Tier.DEEP), economy).tier is Tier.DEEP
+
+
+def test_the_floor_can_never_push_a_tier_above_max_tier():
+    capped = RoutingConfig(max_tier=Tier.STANDARD, security_floor=Tier.STANDARD)
+    assert route_planner(capped, "x" * 2000, []).tier is Tier.STANDARD  # a large request wants deep; the cap still wins
+    assert route_verifier(capped, Route(tier=Tier.DEEP, effort=None, reason="x")).tier is Tier.STANDARD

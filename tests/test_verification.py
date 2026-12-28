@@ -61,7 +61,7 @@ def test_missing_executable_is_a_configuration_error_not_a_test_failure(tmp_path
 
 def test_environment_is_allowlisted_and_secrets_never_reach_checks(tmp_path: Path):
     environ = {"PATH": "/usr/bin", "HOME": "/h", "GITHUB_TOKEN": "ghp_secret", "VIRTUAL_ENV": "/venv", "PROJECT_FLAG": "1"}
-    assert check_env(cfg(), environ) == {"PATH": "/usr/bin", "HOME": "/h"}
+    assert check_env(cfg(), environ) == {"PATH": "/usr/bin", "HOME": "/h", "PYTHONDONTWRITEBYTECODE": "1"}
     assert check_env(cfg(env_extra=["PROJECT_FLAG"]), environ)["PROJECT_FLAG"] == "1"
     code = "import os; print('seen:' + str(os.environ.get('GITHUB_TOKEN')))"
     os.environ["GITHUB_TOKEN"] = "ghp_" + "a" * 36

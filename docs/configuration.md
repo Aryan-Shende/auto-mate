@@ -37,6 +37,7 @@ routing:                      # the orchestrator picks an abstract tier; only th
   allowed_models: []          # empty = any alias; if set, tiers and --model pins must be inside it
   max_tier: deep              # routing never escalates above this
   planner_floor: standard
+  security_floor: standard    # the investigation and the verifier never run below this tier
 
 loop:
   max_iterations: 5           # 1..20
@@ -137,14 +138,24 @@ capped at `context.max_bytes`. Nothing crosses projects.
 
 The orchestrator chooses an abstract tier per invocation; the config maps tiers to model aliases and effort.
 
-- Planner starts at `planner_floor`, or `deep` for very large requests.
+- Planner starts at `planner_floor`, or `deep` for very large requests, and never below `security_floor`.
 - Implementer tier follows the plan's highest-rated step (low/medium/high -> economy/standard/deep).
 - Each failed iteration escalates one tier (then one effort level at the top); an identical repeated failure
   jumps straight to `deep` with at least high effort. `max_tier` always caps it.
-- The verifier's tier is never below the implementer's.
+- The verifier's tier is never below the implementer's, and never below `security_floor` (default `standard`; it must
+  not exceed `max_tier`). Set it to `economy` to opt out explicitly. It changes which model runs, never what it is
+  allowed to do.
 - `run --model M --effort E` pins a choice for every invocation (still checked against `allowed_models`).
 - Every invocation records tier, model, effort and the reason, shown in `task show` and the final report.
 - Spend is bounded by the remaining task budget passed to every call (`--max-budget-usd`), not by a per-tier forecast.
+
+## Investigation and plan approval
+
+There is nothing to configure beyond routing: the plan gate is always on and cannot be switched off, because a switch
+would be a way to skip the human decision. Commands: `auto-mate plan show|approve|revise|reject ID`. `run --yes` no
+longer exists (`plan approve --yes` skips only the confirmation prompt, never the approval itself). Files per task, under
+`runtime/tasks/ID/`: `investigation-vN.json` and `.md` (versioned, never overwritten), `plan.json` (written on approval),
+and `scope-request.json` when the implementer needed more than was approved.
 
 ## Plane integration (optional)
 

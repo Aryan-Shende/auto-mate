@@ -23,6 +23,10 @@ class Route(Model):
     reason: str
 
 
+def _higher(a: Tier, b: Tier) -> Tier:
+    return TIERS[max(TIERS.index(a), TIERS.index(b))]
+
+
 def _cap(tier: Tier, cfg: RoutingConfig) -> Tier:
     return TIERS[min(TIERS.index(tier), TIERS.index(cfg.max_tier))]
 
@@ -32,6 +36,7 @@ def route_planner(cfg: RoutingConfig, description: str, criteria: list[str]) -> 
     tier, why = cfg.planner_floor, "planner floor"
     if len(description) > LONG_TASK_CHARS or len(criteria) >= MANY_CRITERIA:
         tier, why = Tier.DEEP, f"large request ({len(description)} chars, {len(criteria)} criteria)"
+    tier = _higher(tier, cfg.security_floor)  # the investigation judges security
     return Route(tier=_cap(tier, cfg), effort=None, reason=why)
 
 
@@ -74,9 +79,11 @@ def _bumped_effort(cfg: RoutingConfig, tier: Tier, bump: int, floor: Effort | No
 
 
 def route_verifier(cfg: RoutingConfig, implementer: Route) -> Route:
-    """A weaker model never signs off on a stronger one's work."""
+    """A weaker model never signs off on a stronger one's work, and the verifier is never below the security floor."""
+    tier = _higher(implementer.tier, cfg.security_floor)
+    floored = tier is not implementer.tier
     return Route(
-        tier=_cap(implementer.tier, cfg),
+        tier=_cap(tier, cfg),
         effort=None,
-        reason=f"verifier tier >= implementer tier ({implementer.tier.value})",
+        reason=f"verifier tier >= implementer tier ({implementer.tier.value})" + (f" and security floor ({cfg.security_floor.value})" if floored else ""),
     )

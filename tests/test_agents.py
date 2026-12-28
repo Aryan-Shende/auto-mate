@@ -8,8 +8,8 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeExecutor, failure, result
+from harness import INVESTIGATION
 from auto_mate.agents import AgentRunner, Implementer, Planner, Verifier, format_checks
-from auto_mate.config import build_config
 from auto_mate.errors import (
     AgentExecutionError,
     AgentOutputError,
@@ -27,9 +27,9 @@ from auto_mate.models import (
     FeedbackItem,
     GitSnapshot,
     ImplementationReport,
+    InvestigationReport,
     Iteration,
     Plan,
-    PlanStep,
     ReviewReport,
     RunStatus,
     Tier,
@@ -39,6 +39,8 @@ from auto_mate.routing import Route
 
 ROUTE = Route(tier=Tier.STANDARD, effort=None, reason="test")
 PLAN = {"summary": "s", "acceptance_criteria": ["c1"], "steps": [{"description": "do it", "files": ["a.py"], "complexity": "low"}]}
+# The planner now returns an investigation; the evidence checker is injected, so these tests do not need a repository.
+INV = {**INVESTIGATION, "plan": PLAN}
 REPORT = {"summary": "done", "files_changed": ["a.py"]}
 REVIEW = {"summary": "ok", "criteria": [{"criterion": "greet() returns a string", "met": True, "evidence": "tests"}],
           "scores": {"acceptance_criteria": 90, "regression_safety": 90, "code_quality": 90, "documentation": 90}}  # fmt: skip
@@ -58,17 +60,17 @@ def new_iteration(store, task, number=1) -> int:
     return store.create_iteration(Iteration(task_id=task.task_id, iteration_number=number)).iteration_id
 
 
-def run_planner(runner, task, tmp_path):
-    return Planner(runner).plan(task, "ctx", ROUTE, tmp_path, tmp_path / "logs" / "planner.log")
+def run_planner(runner, task, tmp_path, validate=lambda report: [], revision=""):
+    return Planner(runner).investigate(task, "ctx", ROUTE, tmp_path, tmp_path / "logs" / "planner.log", validate, revision)
 
 
 # --------------------------------------------------------------- happy path
 
 
 def test_planner_returns_validated_plan_and_persists_the_execution(env, store, tmp_path):
-    ex, runner, task = env(result(PLAN, cost=0.25))
-    plan = run_planner(runner, task, tmp_path)
-    assert isinstance(plan, Plan) and plan.steps[0].files == ["a.py"]
+    ex, runner, task = env(result(INV, cost=0.25))
+    report = run_planner(runner, task, tmp_path)
+    assert isinstance(report, InvestigationReport) and report.plan.steps[0].files == ["a.py"]
     [row] = store.list_executions(task.task_id)
     assert row.agent_role is AgentRole.PLANNER and row.execution_status is RunStatus.SUCCEEDED
     assert (row.tier, row.model, row.effort, row.routing_reason, row.cost_usd) == ("standard", "fake-model", "medium", "test", 0.25)
@@ -76,25 +78,25 @@ def test_planner_returns_validated_plan_and_persists_the_execution(env, store, t
 
 
 def test_logs_are_redacted(env, tmp_path):
-    ex, runner, task = env(result(PLAN))
-    ex.steps[0] = lambda req: result(PLAN).model_copy(update={"stdout": "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop"})
+    ex, runner, task = env(result(INV))
+    ex.steps[0] = lambda req: result(INV).model_copy(update={"stdout": "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop"})
     run_planner(runner, task, tmp_path)
     assert "abcdefghijklmnop" not in (tmp_path / "logs" / "planner.log").read_text()
 
 
 def test_json_in_result_text_is_accepted_when_structured_output_is_absent(env, tmp_path):
     import json
-    ex, runner, task = env(result(None, text=json.dumps(PLAN)))
-    assert run_planner(runner, task, tmp_path).summary == "s"
+    ex, runner, task = env(result(None, text=json.dumps(INV)))
+    assert run_planner(runner, task, tmp_path).plan.summary == "s"
 
 
 # -------------------------------------------------------- malformed output
 
 
 def test_malformed_output_gets_exactly_one_repair_attempt(env, store, tmp_path):
-    ex, runner, task = env(result({"summary": "no steps"}), result(PLAN))
-    plan = run_planner(runner, task, tmp_path)
-    assert plan.summary == "s" and len(ex.requests) == 2
+    ex, runner, task = env(result({"summary": "no steps"}), result(INV))
+    report = run_planner(runner, task, tmp_path)
+    assert report.plan.summary == "s" and len(ex.requests) == 2
     assert "previous reply was rejected" in ex.requests[1].prompt and "steps" in ex.requests[1].prompt
     assert len(store.list_executions(task.task_id)) == 2
 
@@ -136,7 +138,7 @@ def test_interruption_marks_the_execution_interrupted_and_propagates(env, store,
 
 
 def test_exhausted_task_budget_stops_before_any_invocation(env, store, tmp_path, cfg):
-    ex, runner, task = env(result(PLAN))
+    ex, runner, task = env(result(INV))
     store.create_execution(__import__("auto_mate.models", fromlist=["AgentExecution"]).AgentExecution(
         task_id=task.task_id, agent_role=AgentRole.PLANNER, cost_usd=cfg.loop.task_budget_usd))  # fmt: skip
     with pytest.raises(BudgetExceeded, match="used up"):
@@ -146,7 +148,7 @@ def test_exhausted_task_budget_stops_before_any_invocation(env, store, tmp_path,
 
 def test_per_call_cap_shrinks_to_the_remaining_task_budget(env, store, tmp_path, cfg):
     from auto_mate.models import AgentExecution
-    ex, runner, task = env(result(PLAN))
+    ex, runner, task = env(result(INV))
     store.create_execution(AgentExecution(task_id=task.task_id, agent_role=AgentRole.PLANNER, cost_usd=cfg.loop.task_budget_usd - 1.5))
     run_planner(runner, task, tmp_path)
     assert ex.requests[0].max_budget_usd == pytest.approx(1.5)

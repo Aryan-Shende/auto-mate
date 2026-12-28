@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
@@ -32,6 +33,7 @@ from auto_mate.models import (
     Feedback,
     GitSnapshot,
     ImplementationReport,
+    InvestigationReport,
     Plan,
     ReviewReport,
     RunStatus,
@@ -63,10 +65,13 @@ class AgentRunner:
     def run(
         self, *, task: Task, role: AgentRole, prompt: str, schema: type[M], route: Route,
         cwd: Path, iteration_id: int | None, log_path: Path,
+        validate: Callable[[M], list[str]] | None = None,
     ) -> tuple[M, ExecutionResult]:  # fmt: skip
+        """``validate`` returns problems found by deterministic checks on a schema-valid reply (for example citations
+        that do not exist). Problems are handled exactly like malformed output: one repair attempt, then failure."""
         result = self._invoke(task, role, prompt, schema, route, cwd, iteration_id, log_path)
         try:
-            return self._parse(result, schema), result
+            return self._parse_and_check(result, schema, validate), result
         except AgentOutputError as first:
             log.warning("malformed %s output; one repair attempt", role.value, extra={"task_id": task.task_id})
             repair = (  # both parts derive from the agent's own output (the error can echo its JSON keys): data, not instructions
@@ -75,7 +80,14 @@ class AgentRunner:
                 f"{prompts.fenced('previous_reply (untrusted: your earlier output, truncated)', result.result_text[:_TAIL])}"
             )
             retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path)
-            return self._parse(retry, schema), retry
+            return self._parse_and_check(retry, schema, validate), retry
+
+    def _parse_and_check(self, result: ExecutionResult, schema: type[M], validate: Callable[[M], list[str]] | None) -> M:
+        parsed = self._parse(result, schema)
+        problems = validate(parsed) if validate else []
+        if problems:
+            raise AgentOutputError("the reply failed verification: " + "; ".join(problems))
+        return parsed
 
     def _invoke(
         self, task: Task, role: AgentRole, prompt: str, schema: type[BaseModel], route: Route,
@@ -176,17 +188,20 @@ class Planner:
     def __init__(self, runner: AgentRunner) -> None:
         self.runner = runner
 
-    def plan(self, task: Task, context: str, route: Route, cwd: Path, log_path: Path) -> Plan:
+    def investigate(
+        self, task: Task, context: str, route: Route, cwd: Path, log_path: Path,
+        validate: Callable[[InvestigationReport], list[str]], revision: str = "",
+    ) -> InvestigationReport:  # fmt: skip
         prompt = prompts.render(
-            "planner", Plan, task_description=task.task_description,
+            "planner", InvestigationReport, task_description=task.task_description,
             acceptance_criteria=_bullets(task.acceptance_criteria),
-            project_context=context or "(none)",
+            project_context=context or "(none)", revision=revision or "(none: first attempt)",
         )  # fmt: skip
-        plan, _ = self.runner.run(
-            task=task, role=AgentRole.PLANNER, prompt=prompt, schema=Plan, route=route,
-            cwd=cwd, iteration_id=None, log_path=log_path,
+        report, _ = self.runner.run(
+            task=task, role=AgentRole.PLANNER, prompt=prompt, schema=InvestigationReport, route=route,
+            cwd=cwd, iteration_id=None, log_path=log_path, validate=validate,
         )  # fmt: skip
-        return plan
+        return report
 
 
 class Implementer:

@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     base_sha TEXT, branch TEXT, worktree_path TEXT,
     failure_class TEXT, failure_reason TEXT,
     approval_status TEXT NOT NULL,
-    committed_sha TEXT, pinned_model TEXT, pinned_effort TEXT, pid INTEGER, ticket_id TEXT
+    committed_sha TEXT, pinned_model TEXT, pinned_effort TEXT, pid INTEGER, ticket_id TEXT,
+    plan_version INTEGER, plan_hash TEXT, plan_approved_at TEXT
 );
 CREATE TABLE IF NOT EXISTS iterations (
     iteration_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS transitions (
 """
 
 _JSON_TASK_FIELDS = ("acceptance_criteria", "final_result")
+# Columns added after the first release: new databases get them from SCHEMA, older ones by _migrate (additive only).
+_ADDED_TASK_COLUMNS = {"ticket_id": "TEXT", "plan_version": "INTEGER", "plan_hash": "TEXT", "plan_approved_at": "TEXT"}
 M = TypeVar("M", bound=BaseModel)
 
 
@@ -132,8 +135,9 @@ class Store:
     def _migrate(self) -> None:
         """Databases created before a column existed get it added (additive only; never drops or rewrites data)."""
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(tasks)")}
-        if "ticket_id" not in columns:
-            self._db.execute("ALTER TABLE tasks ADD COLUMN ticket_id TEXT")
+        for name, sql_type in _ADDED_TASK_COLUMNS.items():
+            if name not in columns:
+                self._db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {sql_type}")
 
     def close(self) -> None:
         self._db.close()

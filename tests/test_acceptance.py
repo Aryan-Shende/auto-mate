@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 
 from conftest import run_git
-from fakes import FakeExecutor, failure, result
+from fakes import FakeExecutor, failure
 from harness import (
-    BAD, CRITERIA, GOOD, TASK, critical, implement, make_orchestrator, make_session, plan_step, review,
+    BAD, CRITERIA, GOOD, TASK, critical, implement, make_orchestrator, plan_step, review, run_all,
 )  # fmt: skip
 from auto_mate.errors import FailureClass, InvalidTransition, IsolationError
 from auto_mate.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S, Tier
@@ -28,7 +28,7 @@ def task_dir(orch: Orchestrator, task_id: str) -> Path:
 
 def go(orch: Orchestrator, **kw):
     task = orch.create_task(TASK, CRITERIA, **kw)
-    return orch.run(task.task_id)
+    return run_all(orch, task.task_id)
 
 
 def untouched(repo: Path, head: str) -> bool:
@@ -61,7 +61,7 @@ def test_01_and_10_first_iteration_success_stops_at_human_approval(home, git_rep
 
     # Persisted state: every transition with a timestamp, executions with routing metadata.
     trail = [t.to_status for t in orch.store.transitions(done.task_id)]
-    assert trail == [S.CREATED, S.PLANNING, S.IMPLEMENTING, S.VERIFYING, S.EVALUATING, S.AWAITING_APPROVAL]
+    assert trail == [S.CREATED, S.PLANNING, S.AWAITING_PLAN_APPROVAL, S.IMPLEMENTING, S.VERIFYING, S.EVALUATING, S.AWAITING_APPROVAL]
     rows = orch.store.list_executions(done.task_id)
     assert [r.agent_role for r in rows] == [AgentRole.PLANNER, AgentRole.IMPLEMENTER, AgentRole.VERIFIER]
     assert all(r.tier and r.routing_reason and r.model == "fake-model" and r.execution_status is RunStatus.SUCCEEDED for r in rows)
@@ -72,11 +72,12 @@ def test_01_and_10_first_iteration_success_stops_at_human_approval(home, git_rep
 
     # Reports: the full directory layout from the spec.
     d = task_dir(orch, done.task_id)
-    for rel in ("task.json", "plan.json", "final-report.md", "iterations/iteration-1/implementation.log",
+    for rel in ("task.json", "plan.json", "investigation-v1.json", "investigation-v1.md", "final-report.md", "iterations/iteration-1/implementation.log",
                 "iterations/iteration-1/verification.json", "iterations/iteration-1/evaluation.json"):  # fmt: skip
         assert (d / rel).exists(), rel
     report = (d / "final-report.md").read_text()
-    for section in ("Original requirement", "Implementation summary", "Files changed", "Iteration history",
+    assert done.plan_version == 1 and done.plan_approved_at is not None and len(done.plan_hash) == 64  # bound to what was approved
+    for section in ("Original requirement", "Investigation and plan approval", "Implementation summary", "Files changed", "Iteration history",
                     "Tests executed", "Evaluation", "Critical findings", "Remaining limitations", "Human approval"):  # fmt: skip
         assert section in report
     assert "waiting for human approval" in report and "`pkg/greet.py`" in report and "Checks passed: 1" in report
@@ -275,7 +276,7 @@ def test_08_ctrl_c_interrupts_cleanly_and_resume_inspects_before_restarting(home
     orch = make_orchestrator(home, git_repo, ex)
     task = orch.create_task(TASK, CRITERIA)
     with pytest.raises(KeyboardInterrupt):
-        orch.run(task.task_id)
+        run_all(orch, task.task_id)
 
     interrupted = orch.store.get_task(task.task_id)
     assert interrupted.status is S.FAILED and interrupted.failure_class == FailureClass.INTERRUPTED.value
@@ -302,8 +303,8 @@ def test_08_a_killed_process_is_detected_as_interrupted_and_never_auto_restarted
     orch = make_orchestrator(home, git_repo, ex)
     task = orch.create_task(TASK, CRITERIA)
     # Simulate SIGKILL mid-implementation: active state, RUNNING execution row, and no process holding the task lock.
-    orch.store.transition(task.task_id, S.PLANNING)
-    orch.store.transition(task.task_id, S.IMPLEMENTING)
+    for state in (S.PLANNING, S.AWAITING_PLAN_APPROVAL, S.IMPLEMENTING):  # the only legal route into implementation
+        orch.store.transition(task.task_id, state)
     from auto_mate.models import AgentExecution
     orch.store.create_execution(AgentExecution(task_id=task.task_id, agent_role=AgentRole.IMPLEMENTER))
 

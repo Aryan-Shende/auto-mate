@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
@@ -23,6 +24,7 @@ class Model(BaseModel):
 class TaskStatus(StrEnum):
     CREATED = "CREATED"
     PLANNING = "PLANNING"
+    AWAITING_PLAN_APPROVAL = "AWAITING_PLAN_APPROVAL"
     IMPLEMENTING = "IMPLEMENTING"
     VERIFYING = "VERIFYING"
     EVALUATING = "EVALUATING"
@@ -121,6 +123,9 @@ class Task(Model):
     pinned_effort: str | None = None
     pid: int | None = None
     ticket_id: str | None = None
+    plan_version: int | None = None  # latest investigation version proposed
+    plan_hash: str | None = None  # sha256 of that version's file, fixed when it was proposed
+    plan_approved_at: datetime | None = None  # set only by a human approving exactly that hash
 
     @field_validator("task_description")
     @classmethod
@@ -216,12 +221,116 @@ class Plan(Model):
     overall_complexity: Complexity = "medium"
 
 
+_MAX_QUOTE = 300
+_LINES = re.compile(r"^[1-9][0-9]*(-[1-9][0-9]*)?$")
+
+
+def check_repo_path(path: str, *, allow_dir: bool = False) -> str:
+    """A repository-relative path, from an agent: never absolute, never `..`, never option- or rev-like."""
+    ok = (
+        0 < len(path) <= 300
+        and not path.startswith(("/", "-", ":", "~"))
+        and "\\" not in path
+        and not any(ord(c) < 32 or c == "\x7f" for c in path)
+        and ".." not in path.split("/")
+        and (allow_dir or not path.endswith("/"))
+    )
+    if not ok:
+        raise ValueError(f"not a safe repository-relative path: {path!r}")
+    return path
+
+
+class Evidence(Model):
+    """A claim's proof: where in the code (at the base commit) and the exact text found there."""
+
+    path: str
+    lines: str = Field(description="One line ('12') or an inclusive range ('12-30'), 1-based.")
+    quote: str = Field(min_length=3, max_length=_MAX_QUOTE, description="Verbatim text from those lines.")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return check_repo_path(v)
+
+    @field_validator("lines")
+    @classmethod
+    def _lines(cls, v: str) -> str:
+        if not _LINES.match(v) or (("-" in v) and int(v.split("-")[0]) > int(v.split("-")[1])):
+            raise ValueError("lines must look like '12' or '12-30' (1-based, start <= end)")
+        return v
+
+
+class Observation(Model):
+    statement: str = Field(min_length=10, max_length=600)
+    evidence: list[Evidence] = Field(min_length=1, max_length=5)
+
+
+class Discrepancy(Model):
+    """Documentation, a comment or a ticket says one thing and the code does another."""
+
+    claim: str = Field(min_length=10, max_length=600, description="What the comment/doc/ticket asserts.")
+    claim_evidence: Evidence
+    actual: str = Field(min_length=10, max_length=600, description="What the code actually does.")
+    actual_evidence: list[Evidence] = Field(min_length=1, max_length=5)
+    relevant_to_request: bool
+
+
+class ImpactArea(Model):
+    area: str = Field(min_length=2, max_length=80, description="Free text: an API, a module, data, users/roles, docs, ...")
+    level: Literal["none", "low", "medium", "high"]
+    reason: str = Field(min_length=5, max_length=600)
+    evidence: list[Evidence] = Field(default_factory=list, max_length=5)
+
+
+class SecurityAssessment(Model):
+    """Required for every task and every model. 'Not applicable: <why>' is an acceptable answer; an empty one is not."""
+
+    authorization: str = Field(min_length=10, max_length=1200, description="Who may do what; can the change widen or bypass it?")
+    input_handling: str = Field(min_length=10, max_length=1200, description="Untrusted input, injection, validation.")
+    data_and_secrets: str = Field(min_length=10, max_length=1200, description="Data integrity, secrets, personal data, logging.")
+    other_risks: str = Field(min_length=10, max_length=1200, description="Anything else: dependencies, concurrency, availability.")
+
+
+class InvestigationReport(Model):
+    """What the planner returns: evidence of how the code works today, impact, security, and the proposed plan."""
+
+    current_behavior: list[Observation] = Field(min_length=1, max_length=40)
+    discrepancies: list[Discrepancy] = Field(default_factory=list, max_length=20)
+    impact: list[ImpactArea] = Field(min_length=1, max_length=20)
+    security: SecurityAssessment
+    plan: Plan
+    files_in_scope: list[str] = Field(
+        min_length=1,
+        max_length=200,
+        description="Every file you expect to create or modify, including tests and docs; 'dir/' means anything under it.",
+    )
+
+    @field_validator("files_in_scope")
+    @classmethod
+    def _scope(cls, v: list[str]) -> list[str]:
+        for entry in v:
+            check_repo_path(entry, allow_dir=True)
+        return list(dict.fromkeys(v))
+
+
+class ScopeRequest(Model):
+    """Why a task is back at the plan gate in the middle of implementation."""
+
+    iteration: int
+    files: list[str] = Field(default_factory=list, description="Changed files the approved plan did not list.")
+    reasons: list[str] = Field(default_factory=list, description="What the implementer said it needs beyond the plan.")
+
+
 class ImplementationReport(Model):
     summary: str
     files_changed: list[str] = Field(default_factory=list)
     tests_added_or_updated: list[str] = Field(default_factory=list)
     docs_updated: list[str] = Field(default_factory=list)
     unresolved: list[str] = Field(default_factory=list)
+    scope_change: list[str] = Field(
+        default_factory=list,
+        description="Anything you found that needs changes beyond the approved plan. Do NOT make those changes: list them.",
+    )
 
 
 class Finding(Model):
