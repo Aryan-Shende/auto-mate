@@ -210,11 +210,13 @@ def test_interruption_kills_the_child_and_propagates(fake_cli, log, tmp_path):
     def interrupt(*_):
         raise KeyboardInterrupt
 
+    ex = make_executor(fake_cli)
+    ex.discover()  # probe the CLI first: on a slow machine the alarm must not fire before the child process exists
     old = signal.signal(signal.SIGALRM, interrupt)
     signal.setitimer(signal.ITIMER_REAL, 1.0)
     try:
         with pytest.raises(KeyboardInterrupt):
-            make_executor(fake_cli).execute(request(tmp_path, prompt="SLEEP", timeout_seconds=60))
+            ex.execute(request(tmp_path, prompt="SLEEP", timeout_seconds=60))
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)

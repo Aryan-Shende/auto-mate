@@ -211,11 +211,14 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 ## Development
 
 ```bash
-uv run pytest            # ~280 tests, no Claude subscription or external network needed
+uv run pytest            # ~310 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
-uv run ruff check src    # lint
+uv run ruff check src    # lint (rule set configured in pyproject.toml)
 loop-engineering smoke-test   # optional, uses a little real quota
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same gates on Linux and macOS, plus a packaging check. `CLAUDE.md` holds the
+working rules for Claude sessions in this repository.
 
 Tests run the real orchestrator, git worktrees, SQLite and check subprocesses. Only the AI engine is
 scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the build log and live-run notes.

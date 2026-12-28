@@ -37,19 +37,20 @@ def test_failing_check_reports_its_exit_code_and_output(tmp_path: Path):
 
 
 def test_timeout_kills_the_whole_process_group(tmp_path: Path):
-    marker = tmp_path / "child.pid"
-    code = (
-        "import os, subprocess, sys, time\n"
-        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"open({str(marker)!r}, 'w').write(str(p.pid)); time.sleep(60)"
-    )
+    """The check spawns a grandchild; on timeout BOTH must die. Death is proven by the grandchild's heartbeat stopping,
+    not by os.kill(pid, 0): that succeeds on a killed-but-unreaped zombie, so it would depend on the machine's init."""
+    beat = tmp_path / "heartbeat"
+    grandchild = f"import time\nwhile True:\n    open({str(beat)!r}, 'w').write(str(time.monotonic()))\n    time.sleep(0.05)"
+    code = f"import subprocess, sys, time\nsubprocess.Popen([sys.executable, '-c', {grandchild!r}])\ntime.sleep(60)"
     started = time.monotonic()
-    r = run_check(check(code=code, timeout_seconds=1), tmp_path, cfg(), tmp_path / "c.log")
-    assert time.monotonic() - started < 20
+    r = run_check(check(code=code, timeout_seconds=5), tmp_path, cfg(), tmp_path / "c.log")
+    assert time.monotonic() - started < 30
     assert r.status is RunStatus.TIMED_OUT and r.exit_code is None and "timeout" in r.output_tail
-    time.sleep(0.3)
-    with pytest.raises(ProcessLookupError):
-        os.kill(int(marker.read_text()), 0)
+    assert beat.exists(), "the grandchild never started, so this test proved nothing"
+    time.sleep(0.5)
+    first = beat.read_text()
+    time.sleep(0.5)
+    assert beat.read_text() == first, "the grandchild is still running after the timeout"
 
 
 def test_missing_executable_is_a_configuration_error_not_a_test_failure(tmp_path: Path):

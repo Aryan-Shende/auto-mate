@@ -1,0 +1,78 @@
+name: CI
+
+# Read-only on purpose: no secrets, no write permissions, no pull_request_target. Third-party actions are pinned to
+# commit SHAs because tags can be moved. Caching is off so a pull request can never poison a cache.
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (${{ matrix.os }}, python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: ubuntu-latest, python: "3.12" }
+          - { os: macos-latest, python: "3.12" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --locked
+      - run: uv run pytest
+
+  quality:
+    name: types and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - run: uv sync --locked
+      - run: uv run mypy
+      - run: uv run ruff check src
+
+  package:
+    name: packaging (python 3.11, the minimum)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+          enable-cache: false
+      - name: Build, install into a clean environment, and use the packaged data files
+        run: |
+          set -euo pipefail
+          uv build
+          uv venv "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
+          export LOOP_ENGINEERING_HOME="$RUNNER_TEMP/home"
+          "$RUNNER_TEMP/venv/bin/loop-engineering" init
+          "$RUNNER_TEMP/venv/bin/loop-engineering" ticket schema > /dev/null
+          "$RUNNER_TEMP/venv/bin/loop-engineering" install-skill --dir "$RUNNER_TEMP/skills"
+          test -s "$RUNNER_TEMP/skills/ask-to-develop-a-feature/SKILL.md"

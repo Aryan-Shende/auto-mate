@@ -29,3 +29,6 @@ files = ["src"]
 python_version = "3.11"
 warn_unused_ignores = true
 warn_redundant_casts = true
+
+[tool.ruff.lint]
+select = ["F", "B", "UP", "SIM", "RET"]  # the rule set the project has always been gated on
