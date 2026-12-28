@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from conftest import run_git
+from conftest import plain, run_git
 from fakes import FAKE_CLI, FakeExecutor, failure, result
 from harness import CRITERIA, GOOD, PLAN, TASK, implement, plan_step, review, write_project_config
 from loop_engineering import cli
@@ -64,10 +64,10 @@ def test_init_creates_home_and_default_config_and_is_idempotent(tmp_path):
 
 
 def test_help_lists_every_command_with_a_description():
-    out = ok(runner.invoke(cli.app, ["--help"]))
+    out = plain(ok(runner.invoke(cli.app, ["--help"])))
     for cmd in ("init", "doctor", "run", "history", "report", "approve", "reject", "cancel", "resume", "clean", "smoke-test", "task", "project"):
         assert cmd in out
-    assert "Pin a model alias" in ok(runner.invoke(cli.app, ["run", "--help"]))
+    assert "Pin a model alias" in plain(ok(runner.invoke(cli.app, ["run", "--help"])))
 
 
 def test_doctor_reports_ok_warn_and_never_prints_account_identifiers(tmp_path, git_repo, monkeypatch):

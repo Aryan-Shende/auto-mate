@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -143,9 +144,23 @@ def test_empty_store_lists_nothing(tickets: TicketStore):
     assert tickets.list() == []
 
 
-def test_ids_are_sortable_and_unique():
-    ids = {new_ticket_id() for _ in range(50)}
-    assert len(ids) == 50 and all(i.startswith("tkt-2") for i in ids)
+def test_ids_have_a_sortable_timestamp_prefix_and_a_fixed_shape():
+    # Not asserting uniqueness of random ids here: 16 random bits per second collide by chance (~2% for 50 ids).
+    # The real guarantee, that a collision can never overwrite a ticket, is tested below.
+    ids = [new_ticket_id() for _ in range(20)]
+    assert all(re.fullmatch(r"tkt-\d{8}-\d{6}-[0-9a-f]{4}", i) for i in ids)
+    assert [i[:19] for i in ids] == sorted(i[:19] for i in ids)  # the timestamp part never goes backwards
+
+
+def test_a_colliding_id_is_regenerated_and_never_overwrites_an_existing_ticket(tickets: TicketStore, monkeypatch):
+    first = tickets.create(TicketDraft.model_validate(FEATURE))
+    fresh = "tkt-20261228-000000-ffff"
+    ids = iter([first.ticket_id, first.ticket_id, fresh])  # two collisions, then a free id
+    monkeypatch.setattr("loop_engineering.tickets.new_ticket_id", lambda: next(ids))
+    second = tickets.create(TicketDraft.model_validate({**FEATURE, "title": "A different ticket entirely"}))
+    assert second.ticket_id == fresh
+    assert tickets.get(first.ticket_id) == first  # the original is intact, not overwritten
+    assert {t.ticket_id for t in tickets.list()} == {first.ticket_id, fresh}
 
 
 # ----------------------------------------------------------- task description

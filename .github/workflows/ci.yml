@@ -1,11 +1,18 @@
 name: CI
 
+# Frugal on purpose. Standard GitHub-hosted runners are free for public repositories, but a private repository on the
+# Free plan only gets about $12/month of included usage and macOS costs roughly 10x Linux. So: standard runner labels
+# only (larger runners are billed even when public), few jobs, macOS only for pull requests and main, no CI for
+# docs-only changes, short timeouts, superseded runs cancelled, and no schedules, caches or artifacts.
+#
 # Read-only on purpose: no secrets, no write permissions, no pull_request_target. Third-party actions are pinned to
 # commit SHAs because tags can be moved. Caching is off so a pull request can never poison a cache.
 on:
   push:
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
 
 permissions:
   contents: read
@@ -15,17 +22,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: tests (${{ matrix.os }}, python ${{ matrix.python }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+  linux:
+    name: tests (ubuntu-latest, python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, python: "3.11" }
-          - { os: ubuntu-latest, python: "3.12" }
-          - { os: macos-latest, python: "3.12" }
+        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,36 +40,13 @@ jobs:
           enable-cache: false
       - run: uv sync --locked
       - run: uv run pytest
-
-  quality:
-    name: types and lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.12"
-          enable-cache: false
-      - run: uv sync --locked
-      - run: uv run mypy
-      - run: uv run ruff check src
-
-  package:
-    name: packaging (python 3.11, the minimum)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.11"
-          enable-cache: false
-      - name: Build, install into a clean environment, and use the packaged data files
+      - name: Types and lint
+        if: matrix.python == '3.12'
+        run: |
+          uv run mypy
+          uv run ruff check src
+      - name: Packaging (python 3.11, the minimum) - build, install into a clean environment, use the packaged data files
+        if: matrix.python == '3.11'
         run: |
           set -euo pipefail
           uv build
@@ -76,3 +57,19 @@ jobs:
           "$RUNNER_TEMP/venv/bin/loop-engineering" ticket schema > /dev/null
           "$RUNNER_TEMP/venv/bin/loop-engineering" install-skill --dir "$RUNNER_TEMP/skills"
           test -s "$RUNNER_TEMP/skills/ask-to-develop-a-feature/SKILL.md"
+
+  macos:
+    name: tests (macos-latest, python 3.12)
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - run: uv sync --locked
+      - run: uv run pytest

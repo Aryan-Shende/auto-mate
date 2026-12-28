@@ -11,7 +11,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from conftest import run_git
+from conftest import plain, run_git
 from fake_plane import FakePlane
 from fakes import FAKE_CLI, FakeExecutor
 from harness import CRITERIA, implement, plan_step, review, write_project_config
@@ -365,5 +365,5 @@ def test_every_command_the_skill_uses_exists_and_accepts_the_flags_it_documents(
         assert result.exit_code == 0, f"skill references `loop-engineering {' '.join(parts)}` which does not exist"
     for flag, cmd in (("--dry-run", ["ticket", "publish"]), ("--yes", ["ticket", "publish"]), ("--ticket", ["run"]),
                       ("--repo", ["ticket", "create"]), ("--repo", ["ticket", "publish"]), ("--repo", ["run"])):  # fmt: skip
-        assert flag in runner.invoke(cli.app, [*cmd, "--help"]).output, (cmd, flag)
+        assert flag in plain(runner.invoke(cli.app, [*cmd, "--help"]).output), (cmd, flag)
     assert "--repo" in body and "--dry-run" in body and "--yes" in body and "--ticket" in body  # and the skill really uses them

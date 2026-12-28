@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,15 @@ from loop_engineering.config import Config, build_config
 from loop_engineering.home import Home, Project
 from loop_engineering.models import Task
 from loop_engineering.store import Store
+
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def plain(text: str) -> str:
+    """CLI output as plain text. typer forces coloured help when GITHUB_ACTIONS/FORCE_COLOR is set (at import time),
+    so assertions on --help must not depend on whether escape codes are present."""
+    return _ANSI.sub("", text)
+
 
 PYTEST_CHECK = {"name": "tests", "kind": "test", "command": ["pytest", "-q"]}
 
