@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 
 from fakes import FAKE_CLI
-from loop_engineering.config import ClaudeConfig, RoutingConfig
-from loop_engineering.errors import ConfigError, FailureClass
-from loop_engineering.executors.base import ExecutionRequest
-from loop_engineering.executors.claude import ClaudeCodeExecutor
-from loop_engineering.models import AgentRole, Effort, RunStatus, Tier
+from auto_mate.config import ClaudeConfig, RoutingConfig
+from auto_mate.errors import ConfigError, FailureClass
+from auto_mate.executors.base import ExecutionRequest
+from auto_mate.executors.claude import ClaudeCodeExecutor
+from auto_mate.models import AgentRole, Effort, RunStatus, Tier
 
 
 
@@ -89,8 +89,8 @@ def test_explicit_tool_list_is_offered_separately_from_permission_rules(fake_cli
 
 def test_isolation_and_permission_flags_are_identical_for_every_role_tier_model_and_effort(fake_cli, log, tmp_path):
     """Security requirements are never model-specific: only --model and --effort may differ between invocations."""
-    from loop_engineering.config import build_config
-    from loop_engineering.permissions import tools_for
+    from auto_mate.config import build_config
+    from auto_mate.permissions import tools_for
 
     cfg = build_config({"verification": {"checks": [{"name": "t", "kind": "test", "command": ["pytest", "-q"]}]}})
     ex = make_executor(fake_cli)

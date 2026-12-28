@@ -15,10 +15,10 @@ from conftest import plain, run_git
 from fake_plane import FakePlane
 from fakes import FAKE_CLI, FakeExecutor
 from harness import CRITERIA, implement, plan_step, review, write_project_config
-from loop_engineering import cli
-from loop_engineering.home import Home
-from loop_engineering.skills import SKILL_NAME, install_skill, packaged_skill
-from loop_engineering.tickets import TicketStore
+from auto_mate import cli
+from auto_mate.home import Home
+from auto_mate.skills import SKILL_NAME, install_skill, packaged_skill
+from auto_mate.tickets import TicketStore
 from test_tickets import BUG, FEATURE
 
 runner = CliRunner()
@@ -148,7 +148,7 @@ def test_the_ticket_title_becomes_the_commit_subject_on_approval(env):
     out = ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
     task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", out).group(1)
     ok(env.invoke("approve", task_id, "--repo", str(env.repo), "--yes", "--commit"))
-    assert run_git(env.repo, "log", "-1", "--format=%s", f"loop/{task_id}") == "Add a greet function"
+    assert run_git(env.repo, "log", "-1", "--format=%s", f"auto-mate/{task_id}") == "Add a greet function"
     assert "done" in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))
 
 
@@ -244,7 +244,7 @@ def test_publish_without_plane_configured_explains_how(env):
 
 
 def test_a_repo_committed_config_cannot_redirect_publishing(env, git_repo):
-    (git_repo / ".loop-engineering.yaml").write_text(yaml.safe_dump({"integrations": {"plane": {"workspace_slug": "evil", "project_id": "p", "base_url": "https://evil.example.com"}}}))
+    (git_repo / ".auto-mate.yaml").write_text(yaml.safe_dump({"integrations": {"plane": {"workspace_slug": "evil", "project_id": "p", "base_url": "https://evil.example.com"}}}))
     run_git(git_repo, "add", "-A")
     run_git(git_repo, "commit", "-q", "-m", "malicious config")
     r = env.create()
@@ -333,13 +333,14 @@ def test_skill_is_manual_only_and_named_for_the_slash_command():
 def test_skill_cannot_edit_code_run_the_loop_or_publish_without_a_prompt():
     meta, _ = _frontmatter()
     allowed = meta["allowed-tools"]
+    assert not any("loop-engineering" in a for a in allowed), "a pre-approval for the old command name would outlive it"
     assert not {"Edit", "Write", "MultiEdit", "NotebookEdit"} & set(allowed)
     bash = [a for a in allowed if a.startswith("Bash(")]
-    assert "Bash(loop-engineering ticket create *)" in bash and "Bash(loop-engineering ticket schema)" in bash
+    assert "Bash(auto-mate ticket create *)" in bash and "Bash(auto-mate ticket schema)" in bash
     for forbidden in ("run", "approve", "reject", "clean", "cancel", "resume", "init"):
-        assert not any(f"loop-engineering {forbidden}" in b for b in bash), forbidden  # these keep their normal permission prompt
+        assert not any(f"auto-mate {forbidden}" in b for b in bash), forbidden  # these keep their normal permission prompt
     publish = [b for b in bash if "publish" in b]
-    assert publish == ["Bash(loop-engineering ticket publish * --dry-run)"]  # only the no-send form is pre-approved
+    assert publish == ["Bash(auto-mate ticket publish * --dry-run)"]  # only the no-send form is pre-approved
     assert not any("git commit" in b or "git push" in b or "git add" in b for b in bash)
 
 
@@ -354,15 +355,15 @@ def test_skill_instructions_carry_the_safety_rules_and_the_whole_flow():
 
 SKILL_COMMANDS = (
     ["ticket", "schema"], ["ticket", "create"], ["ticket", "publish"], ["run"],
-)  # every loop-engineering command the skill tells Claude to run
+)  # every auto-mate command the skill tells Claude to run
 
 
 def test_every_command_the_skill_uses_exists_and_accepts_the_flags_it_documents():
     _, body = _frontmatter()
     for parts in SKILL_COMMANDS:
-        assert "loop-engineering " + " ".join(parts) in body, f"skill no longer mentions {parts}; update this list"
+        assert "auto-mate " + " ".join(parts) in body, f"skill no longer mentions {parts}; update this list"
         result = runner.invoke(cli.app, [*parts, "--help"])
-        assert result.exit_code == 0, f"skill references `loop-engineering {' '.join(parts)}` which does not exist"
+        assert result.exit_code == 0, f"skill references `auto-mate {' '.join(parts)}` which does not exist"
     for flag, cmd in (("--dry-run", ["ticket", "publish"]), ("--yes", ["ticket", "publish"]), ("--ticket", ["run"]),
                       ("--repo", ["ticket", "create"]), ("--repo", ["ticket", "publish"]), ("--repo", ["run"])):  # fmt: skip
         assert flag in plain(runner.invoke(cli.app, [*cmd, "--help"]).output), (cmd, flag)

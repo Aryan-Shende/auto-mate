@@ -16,10 +16,10 @@ from fakes import FakeExecutor, failure, result
 from harness import (
     BAD, CRITERIA, GOOD, TASK, critical, implement, make_orchestrator, make_session, plan_step, review,
 )  # fmt: skip
-from loop_engineering.errors import FailureClass, InvalidTransition, IsolationError
-from loop_engineering.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S, Tier
-from loop_engineering.orchestrator import Orchestrator
-from loop_engineering.session import open_session
+from auto_mate.errors import FailureClass, InvalidTransition, IsolationError
+from auto_mate.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S, Tier
+from auto_mate.orchestrator import Orchestrator
+from auto_mate.session import open_session
 
 
 def task_dir(orch: Orchestrator, task_id: str) -> Path:
@@ -57,7 +57,7 @@ def test_01_and_10_first_iteration_success_stops_at_human_approval(home, git_rep
     assert untouched(git_repo, head)
     wt = Path(done.worktree_path)
     assert (wt / "pkg" / "greet.py").exists() and "pkg/greet.py" in run_git(wt, "status", "--porcelain")
-    assert run_git(wt, "branch", "--show-current") == f"loop/{done.task_id}" and not (git_repo / "pkg" / "greet.py").exists()
+    assert run_git(wt, "branch", "--show-current") == f"auto-mate/{done.task_id}" and not (git_repo / "pkg" / "greet.py").exists()
 
     # Persisted state: every transition with a timestamp, executions with routing metadata.
     trail = [t.to_status for t in orch.store.transitions(done.task_id)]
@@ -91,7 +91,7 @@ def test_approval_completes_the_task_and_optionally_commits_only_to_the_task_bra
     assert approved.status is S.COMPLETED and approved.approval_status is ApprovalStatus.APPROVED
     assert approved.committed_sha and run_git(git_repo, "rev-parse", approved.branch) == approved.committed_sha
     assert run_git(git_repo, "rev-parse", "HEAD") == head and run_git(git_repo, "branch", "--show-current") == "main"
-    assert "Loop-Engineering-Task" in run_git(git_repo, "log", "-1", "--format=%B", approved.branch)
+    assert "Auto-Mate-Task" in run_git(git_repo, "log", "-1", "--format=%B", approved.branch)
     assert "Approved by a human" in (task_dir(orch, task.task_id) / "final-report.md").read_text()
     with pytest.raises(InvalidTransition):
         orch.approve(task.task_id)  # terminal: cannot be approved twice
@@ -246,7 +246,7 @@ def test_06_uncommitted_user_changes_are_never_touched_and_stop_the_task_before_
     with pytest.raises(IsolationError, match="uncommitted changes"):
         orch.create_task(TASK, CRITERIA)
     assert run_git(git_repo, "status", "--porcelain") == before  # the user's work is exactly as they left it
-    assert orch.store.list_tasks() == [] and run_git(git_repo, "branch", "--list", "loop/*") == ""
+    assert orch.store.list_tasks() == [] and run_git(git_repo, "branch", "--list", "auto-mate/*") == ""
     assert not orch.session.project.worktree_root(orch.cfg).exists() or not any(orch.session.project.worktree_root(orch.cfg).iterdir())
 
 
@@ -304,7 +304,7 @@ def test_08_a_killed_process_is_detected_as_interrupted_and_never_auto_restarted
     # Simulate SIGKILL mid-implementation: active state, RUNNING execution row, and no process holding the task lock.
     orch.store.transition(task.task_id, S.PLANNING)
     orch.store.transition(task.task_id, S.IMPLEMENTING)
-    from loop_engineering.models import AgentExecution
+    from auto_mate.models import AgentExecution
     orch.store.create_execution(AgentExecution(task_id=task.task_id, agent_role=AgentRole.IMPLEMENTER))
 
     [recovered] = orch.recover_interrupted()

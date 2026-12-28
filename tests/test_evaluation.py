@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from loop_engineering.config import EvaluationConfig, GatesConfig
-from loop_engineering.evaluation import MAX_FEEDBACK_ITEMS, evaluate
-from loop_engineering.models import (
+from auto_mate.config import EvaluationConfig, GatesConfig
+from auto_mate.evaluation import MAX_FEEDBACK_ITEMS, evaluate
+from auto_mate.models import (
     CheckResult,
     CriterionAssessment,
     Finding,

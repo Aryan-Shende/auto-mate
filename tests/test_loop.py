@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from loop_engineering.errors import (
+from auto_mate.errors import (
     AgentExecutionError,
     AgentOutputError,
     AgentTimeout,
@@ -14,8 +14,8 @@ from loop_engineering.errors import (
     FailureClass,
     UsageLimitError,
 )
-from loop_engineering.loop import Action, LoopController
-from loop_engineering.models import AgentRole, Evaluation, GateResult
+from auto_mate.loop import Action, LoopController
+from auto_mate.models import AgentRole, Evaluation, GateResult
 
 LC = LoopController(maximum_iterations=5)
 

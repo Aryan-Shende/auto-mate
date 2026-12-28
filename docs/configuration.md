@@ -1,17 +1,17 @@
 # Configuration
 
-Config is YAML, validated with Pydantic (unknown keys are errors). `loop-engineering init` writes the
-fully commented defaults to `~/.loop-engineering/config.yaml`.
+Config is YAML, validated with Pydantic (unknown keys are errors). `auto-mate init` writes the
+fully commented defaults to `~/.auto-mate/config.yaml`.
 
 ## Layering and trust
 
 Later wins:
 
 1. built-in defaults
-2. `~/.loop-engineering/config.yaml` (global)
-3. `.loop-engineering.yaml` in the repository, read from **committed `HEAD`** (never the working tree, so an
+2. `~/.auto-mate/config.yaml` (global)
+3. `.auto-mate.yaml` in the repository, read from **committed `HEAD`** (never the working tree, so an
    agent editing its worktree or your uncommitted edits cannot change verification)
-4. `~/.loop-engineering/projects/<slug>/config.yaml` (private, per project)
+4. `~/.auto-mate/projects/<slug>/config.yaml` (private, per project)
 
 Anyone with commit access can edit layer 3, so it is restricted: only `verification.checks`,
 `verification.timeout_seconds` and `context.hints` are accepted. Anything else (permissions, budgets, env
@@ -128,7 +128,7 @@ Go, Cargo, Gradle and others work the same way: declare the argv, mark what is r
 
 ## Project notes
 
-`~/.loop-engineering/projects/<slug>/context/notes.md` is yours: conventions, gotchas, preferred commands.
+`~/.auto-mate/projects/<slug>/context/notes.md` is yours: conventions, gotchas, preferred commands.
 It is injected into planner/implementer prompts together with a short history of previous tasks in the *same*
 project (built from structured fields only: outcome, score, files, failed gates; never free-form agent text),
 capped at `context.max_bytes`. Nothing crosses projects.
@@ -159,16 +159,16 @@ integrations:
 ```
 
 - **Platform-owned.** Like permissions and budgets, `integrations` is rejected in a repository's committed
-  `.loop-engineering.yaml`: otherwise a repository could point your tickets and your API key at a host of its choosing.
+  `.auto-mate.yaml`: otherwise a repository could point your tickets and your API key at a host of its choosing.
 - **The key is never in a file.** It is read from the variable named by `api_key_env` at the moment of use.
-- `loop-engineering doctor` makes one read-only `GET` of the project's work items when Plane is configured.
+- `auto-mate doctor` makes one read-only `GET` of the project's work items when Plane is configured.
 - Redirects are never followed, because HTTP clients forward custom headers (your key) to the redirect target.
 - Plane's limit is 60 requests/minute per key; a 429 is reported with the reset time and is not retried.
 
 ## Tickets
 
-`loop-engineering ticket schema` prints the exact JSON Schema. Required: `kind` (`feature` or `bug`), `title`
+`auto-mate ticket schema` prints the exact JSON Schema. Required: `kind` (`feature` or `bug`), `title`
 (5-120 chars), `summary`, and `acceptance_criteria` (at least one, each a testable statement). Optional:
 `out_of_scope`, `constraints`, `affected_areas`, `priority` (`urgent|high|medium|low|none`). A `bug` additionally
 requires `repro_steps`, `expected_behavior` and `actual_behavior`. Tickets live in
-`~/.loop-engineering/projects/<slug>/tickets/<id>.json`; they are plain text, so keep secrets out of them.
+`~/.auto-mate/projects/<slug>/tickets/<id>.json`; they are plain text, so keep secrets out of them.

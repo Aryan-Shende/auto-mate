@@ -8,9 +8,9 @@ import pytest
 
 from conftest import make_task
 from fakes import FakeExecutor, failure, result
-from loop_engineering.agents import AgentRunner, Implementer, Planner, Verifier, format_checks
-from loop_engineering.config import build_config
-from loop_engineering.errors import (
+from auto_mate.agents import AgentRunner, Implementer, Planner, Verifier, format_checks
+from auto_mate.config import build_config
+from auto_mate.errors import (
     AgentExecutionError,
     AgentOutputError,
     AgentTimeout,
@@ -19,7 +19,7 @@ from loop_engineering.errors import (
     FailureClass,
     UsageLimitError,
 )
-from loop_engineering.models import (
+from auto_mate.models import (
     AgentRole,
     CheckResult,
     Effort,
@@ -34,8 +34,8 @@ from loop_engineering.models import (
     RunStatus,
     Tier,
 )
-from loop_engineering.permissions import ALWAYS_DENY, tools_for
-from loop_engineering.routing import Route
+from auto_mate.permissions import ALWAYS_DENY, tools_for
+from auto_mate.routing import Route
 
 ROUTE = Route(tier=Tier.STANDARD, effort=None, reason="test")
 PLAN = {"summary": "s", "acceptance_criteria": ["c1"], "steps": [{"description": "do it", "files": ["a.py"], "complexity": "low"}]}
@@ -137,7 +137,7 @@ def test_interruption_marks_the_execution_interrupted_and_propagates(env, store,
 
 def test_exhausted_task_budget_stops_before_any_invocation(env, store, tmp_path, cfg):
     ex, runner, task = env(result(PLAN))
-    store.create_execution(__import__("loop_engineering.models", fromlist=["AgentExecution"]).AgentExecution(
+    store.create_execution(__import__("auto_mate.models", fromlist=["AgentExecution"]).AgentExecution(
         task_id=task.task_id, agent_role=AgentRole.PLANNER, cost_usd=cfg.loop.task_budget_usd))  # fmt: skip
     with pytest.raises(BudgetExceeded, match="used up"):
         run_planner(runner, task, tmp_path)
@@ -145,7 +145,7 @@ def test_exhausted_task_budget_stops_before_any_invocation(env, store, tmp_path,
 
 
 def test_per_call_cap_shrinks_to_the_remaining_task_budget(env, store, tmp_path, cfg):
-    from loop_engineering.models import AgentExecution
+    from auto_mate.models import AgentExecution
     ex, runner, task = env(result(PLAN))
     store.create_execution(AgentExecution(task_id=task.task_id, agent_role=AgentRole.PLANNER, cost_usd=cfg.loop.task_budget_usd - 1.5))
     run_planner(runner, task, tmp_path)

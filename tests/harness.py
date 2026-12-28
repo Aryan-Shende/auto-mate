@@ -11,10 +11,10 @@ from typing import Any
 import yaml
 
 from fakes import FakeExecutor, result
-from loop_engineering.executors.base import ExecutionRequest, ExecutionResult
-from loop_engineering.home import Home
-from loop_engineering.orchestrator import Orchestrator
-from loop_engineering.session import Session, open_session
+from auto_mate.executors.base import ExecutionRequest, ExecutionResult
+from auto_mate.home import Home
+from auto_mate.orchestrator import Orchestrator
+from auto_mate.session import Session, open_session
 
 TASK = "Add a greet(name) function to the pkg package"
 CRITERIA = ["greet(name) returns 'Hello, <name>'", "greet has an automated test"]

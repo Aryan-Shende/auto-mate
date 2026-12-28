@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from conftest import make_task
-from loop_engineering.errors import InvalidTransition, NotFoundError
-from loop_engineering.models import (
+from auto_mate.errors import InvalidTransition, NotFoundError
+from auto_mate.models import (
     AgentExecution,
     AgentRole,
     FinalResult,
@@ -15,12 +15,12 @@ from loop_engineering.models import (
     TaskStatus as S,
     VerificationResult,
 )
-from loop_engineering.store import Store
+from auto_mate.store import Store
 
 
 def test_task_round_trips_every_field(store: Store):
     store.create_task(make_task())
-    store.update_task("t1", base_sha="abc", branch="loop/t1", pid=42)
+    store.update_task("t1", base_sha="abc", branch="auto-mate/t1", pid=42)
     store.transition("t1", S.FAILED, "boom", failure_class="timeout", failure_reason="slow",
                      final_result=FinalResult(outcome="FAILED", iterations=1, failed_gates=["g"]))  # fmt: skip
     task = store.get_task("t1")

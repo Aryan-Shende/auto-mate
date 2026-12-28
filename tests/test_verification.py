@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from loop_engineering.config import CheckConfig, VerificationConfig
-from loop_engineering.errors import ConfigError
-from loop_engineering.models import RunStatus
-from loop_engineering.verification import check_env, run_check, run_checks
+from auto_mate.config import CheckConfig, VerificationConfig
+from auto_mate.errors import ConfigError
+from auto_mate.models import RunStatus
+from auto_mate.verification import check_env, run_check, run_checks
 
 PY = sys.executable
 

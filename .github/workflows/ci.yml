@@ -55,8 +55,8 @@ jobs:
           uv build
           uv venv "$RUNNER_TEMP/venv"
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" dist/*.whl
-          export LOOP_ENGINEERING_HOME="$RUNNER_TEMP/home"
-          "$RUNNER_TEMP/venv/bin/loop-engineering" init
-          "$RUNNER_TEMP/venv/bin/loop-engineering" ticket schema > /dev/null
-          "$RUNNER_TEMP/venv/bin/loop-engineering" install-skill --dir "$RUNNER_TEMP/skills"
+          export AUTO_MATE_HOME="$RUNNER_TEMP/home"
+          "$RUNNER_TEMP/venv/bin/auto-mate" init
+          "$RUNNER_TEMP/venv/bin/auto-mate" ticket schema > /dev/null
+          "$RUNNER_TEMP/venv/bin/auto-mate" install-skill --dir "$RUNNER_TEMP/skills"
           test -s "$RUNNER_TEMP/skills/ask-to-develop-a-feature/SKILL.md"

@@ -7,9 +7,9 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-from loop_engineering.errors import FailureClass
-from loop_engineering.executors.base import ExecutionRequest, ExecutionResult, Executor
-from loop_engineering.models import RunStatus, utcnow
+from auto_mate.errors import FailureClass
+from auto_mate.executors.base import ExecutionRequest, ExecutionResult, Executor
+from auto_mate.models import RunStatus, utcnow
 
 Step = Callable[[ExecutionRequest], ExecutionResult] | BaseException
 

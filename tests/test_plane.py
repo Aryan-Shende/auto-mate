@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 
 from fake_plane import FakePlane
-from loop_engineering.config import PlaneConfig, build_config, load_config
-from loop_engineering.errors import ConfigError, IntegrationError
-from loop_engineering.plane import EXTERNAL_SOURCE, PlaneClient, publish, ticket_html
-from loop_engineering.tickets import Ticket, TicketDraft, TicketStore
+from auto_mate.config import PlaneConfig, build_config, load_config
+from auto_mate.errors import ConfigError, IntegrationError
+from auto_mate.plane import EXTERNAL_SOURCE, PlaneClient, publish, ticket_html
+from auto_mate.tickets import Ticket, TicketDraft, TicketStore
 from test_tickets import BUG, FEATURE
 
 KEY = "plane_api_abcdef1234567890"
@@ -71,7 +71,7 @@ def test_plane_is_optional_and_a_repo_file_can_never_set_it():
 
 
 def test_default_config_documents_plane_without_enabling_it():
-    from loop_engineering.config import default_config_yaml
+    from auto_mate.config import default_config_yaml
     import yaml
     text = default_config_yaml()
     assert "# integrations:" in text and "never from a file" in text
@@ -86,7 +86,7 @@ def test_create_work_item_request_matches_the_documented_api(plane: FakePlane):
     [seen] = plane.requests
     assert (seen.method, seen.path) == ("POST", "/api/v1/workspaces/acme/projects/proj-123/work-items/")
     assert seen.headers["x-api-key"] == KEY and seen.headers["content-type"] == "application/json"
-    assert seen.headers["user-agent"].startswith("loop-engineering/")
+    assert seen.headers["user-agent"].startswith("auto-mate/")
     assert seen.body["name"] == "Retry failed HTTP requests" and seen.body["priority"] == "urgent"
     assert seen.body["external_source"] == EXTERNAL_SOURCE and seen.body["external_id"] == "tkt-20261228-101010-ab12"
     assert set(seen.body) == {"name", "description_html", "priority", "external_source", "external_id"}

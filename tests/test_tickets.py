@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from conftest import make_task
-from loop_engineering.errors import ConfigError, NotFoundError
-from loop_engineering.home import Home
-from loop_engineering.store import SCHEMA, Store
-from loop_engineering.tickets import ExternalRef, TicketDraft, TicketStore, new_ticket_id, parse_draft
+from auto_mate.errors import ConfigError, NotFoundError
+from auto_mate.home import Home
+from auto_mate.store import SCHEMA, Store
+from auto_mate.tickets import ExternalRef, TicketDraft, TicketStore, new_ticket_id, parse_draft
 
 FEATURE = {
     "kind": "feature",
@@ -156,7 +156,7 @@ def test_a_colliding_id_is_regenerated_and_never_overwrites_an_existing_ticket(t
     first = tickets.create(TicketDraft.model_validate(FEATURE))
     fresh = "tkt-20261228-000000-ffff"
     ids = iter([first.ticket_id, first.ticket_id, fresh])  # two collisions, then a free id
-    monkeypatch.setattr("loop_engineering.tickets.new_ticket_id", lambda: next(ids))
+    monkeypatch.setattr("auto_mate.tickets.new_ticket_id", lambda: next(ids))
     second = tickets.create(TicketDraft.model_validate({**FEATURE, "title": "A different ticket entirely"}))
     assert second.ticket_id == fresh
     assert tickets.get(first.ticket_id) == first  # the original is intact, not overwritten
@@ -167,7 +167,7 @@ def test_a_colliding_id_is_regenerated_and_never_overwrites_an_existing_ticket(t
 
 
 def test_task_description_leads_with_the_title_and_carries_every_hint():
-    from loop_engineering.tickets import Ticket
+    from auto_mate.tickets import Ticket
 
     t = Ticket(ticket_id="tkt-1", **BUG, constraints=["keep API stable"], out_of_scope=["rewrite config"], affected_areas=["config.py"])
     text = t.task_description()
@@ -207,7 +207,7 @@ def test_existing_database_without_ticket_id_is_upgraded_without_losing_data(tmp
     db.executescript(OLD_TASKS_TABLE)
     db.execute(
         "INSERT INTO tasks VALUES ('old-1','/r','An old task from before tickets','[\"c1\"]','COMPLETED',2,5,"
-        "'2026-12-01T00:00:00+00:00','2026-12-01T00:00:00+00:00',NULL,'abc','loop/old-1','/w',NULL,NULL,'approved',NULL,NULL,NULL,NULL)"
+        "'2026-12-01T00:00:00+00:00','2026-12-01T00:00:00+00:00',NULL,'abc','auto-mate/old-1','/w',NULL,NULL,'approved',NULL,NULL,NULL,NULL)"
     )
     db.commit()
     db.close()

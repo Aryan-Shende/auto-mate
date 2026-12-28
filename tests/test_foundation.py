@@ -9,14 +9,15 @@ import pytest
 from pydantic import ValidationError
 
 from conftest import PYTEST_CHECK, make_task
-from loop_engineering.config import REPO_ALLOWED_KEYS, build_config, load_config
-from loop_engineering.context import render_context
-from loop_engineering.errors import ConfigError, FailureClass, InvalidTransition
-from loop_engineering.locks import FileLock, is_locked
-from loop_engineering.logs import RedactingFormatter
-from loop_engineering.models import FinalResult, Plan, TaskStatus as S
-from loop_engineering.redact import REDACTED, redact
-from loop_engineering.state import TRANSITIONS, check_transition
+from auto_mate.config import REPO_ALLOWED_KEYS, build_config, load_config
+from auto_mate.context import render_context
+from auto_mate.errors import ConfigError, FailureClass, InvalidTransition
+from auto_mate.home import Home
+from auto_mate.locks import FileLock, is_locked
+from auto_mate.logs import RedactingFormatter
+from auto_mate.models import FinalResult, Plan, TaskStatus as S
+from auto_mate.redact import REDACTED, redact
+from auto_mate.state import TRANSITIONS, check_transition
 
 
 # ------------------------------------------------------------------- models
@@ -171,7 +172,7 @@ def test_secret_assignments_are_redacted_but_plain_text_is_not():
 
 
 def test_log_formatter_redacts_message_and_extras():
-    record = logging.LogRecord("loop_engineering.x", logging.INFO, "f", 1, "key=%s", ("sk-ant-api03-abcdefghijklmnop",), None)
+    record = logging.LogRecord("auto_mate.x", logging.INFO, "f", 1, "key=%s", ("sk-ant-api03-abcdefghijklmnop",), None)
     record.note = "GITHUB_TOKEN=abc"
     for as_json in (True, False):
         out = RedactingFormatter(json_format=as_json).format(record)
@@ -205,3 +206,14 @@ def test_lock_excludes_second_holder_and_releases(tmp_path: Path):
     assert not FileLock(path).acquire()
     first.release()
     assert not is_locked(path)
+
+
+# --------------------------------------------------- names that are public contracts
+
+
+def test_home_is_chosen_by_AUTO_MATE_HOME_and_the_old_variable_is_not_silently_honoured(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("LOOP_ENGINEERING_HOME", str(tmp_path / "old"))  # the pre-rename name
+    monkeypatch.delenv("AUTO_MATE_HOME", raising=False)
+    assert Home().root == Path.home() / ".auto-mate"  # default location, not the old variable's value
+    monkeypatch.setenv("AUTO_MATE_HOME", str(tmp_path / "new"))
+    assert Home().root == tmp_path / "new"

@@ -1,7 +1,7 @@
 # Example per-repository configuration for a Python project using uv + pytest + ruff + mypy.
 #
-# Put it in the repo as .loop-engineering.yaml (committed; read from HEAD) or in
-# ~/.loop-engineering/projects/<slug>/config.yaml (private to you).
+# Put it in the repo as .auto-mate.yaml (committed; read from HEAD) or in
+# ~/.auto-mate/projects/<slug>/config.yaml (private to you).
 # A committed file may only set verification.* and context.hints.
 
 verification:

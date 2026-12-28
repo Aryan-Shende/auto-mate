@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from loop_engineering.config import RoutingConfig
-from loop_engineering.models import Effort, Plan, PlanStep, Tier
-from loop_engineering.routing import (
+from auto_mate.config import RoutingConfig
+from auto_mate.models import Effort, Plan, PlanStep, Tier
+from auto_mate.routing import (
     failure_signature,
     route_implementer,
     route_planner,

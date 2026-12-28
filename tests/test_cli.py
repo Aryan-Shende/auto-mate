@@ -12,11 +12,11 @@ from typer.testing import CliRunner
 from conftest import plain, run_git
 from fakes import FAKE_CLI, FakeExecutor, failure, result
 from harness import CRITERIA, GOOD, PLAN, TASK, implement, plan_step, review, write_project_config
-from loop_engineering import cli
-from loop_engineering.errors import FailureClass
-from loop_engineering.executors.base import Executor
-from loop_engineering.home import Home
-from loop_engineering.smoke import EXPECTED
+from auto_mate import cli
+from auto_mate.errors import FailureClass
+from auto_mate.executors.base import Executor
+from auto_mate.home import Home
+from auto_mate.smoke import EXPECTED
 
 runner = CliRunner()
 
@@ -89,7 +89,7 @@ def test_doctor_reports_ok_warn_and_never_prints_account_identifiers(tmp_path, g
 
 def test_doctor_fails_with_actionable_messages(tmp_path, git_repo):
     uninit = runner.invoke(cli.app, ["--home", str(tmp_path / "nope"), "doctor"])
-    assert uninit.exit_code == 1 and "loop-engineering init" in uninit.output
+    assert uninit.exit_code == 1 and "auto-mate init" in uninit.output
     home = Home(tmp_path / "h")
     home.init()
     home.config_path.write_text("claude: {executable: definitely-not-installed}\n")
@@ -108,7 +108,7 @@ def test_run_to_approval_then_inspect_and_approve_without_commit(env, git_repo):
     tid = env.task_id()
     assert "Registered project" not in out  # registered by write_project_config's ensure()
     assert "waiting for your approval" in out and "nothing committed, merged or pushed" in out
-    assert f"loop-engineering approve {tid}" in out and "final-report.md" in out
+    assert f"auto-mate approve {tid}" in out and "final-report.md" in out
 
     hist = ok(env.invoke("history", "--repo", str(git_repo)))
     assert tid in hist and "AWAITING_APPROVAL" in hist and "Add a greet" in hist
@@ -135,7 +135,7 @@ def test_approve_asks_twice_commit_defaults_to_no_and_commit_is_branch_local(env
 
     out = ok(env.invoke("approve", tid, "--repo", str(git_repo), input="y\ny\nAdd greet\n"))  # approve, commit, message
     assert "Committed" in out and "Merging is up to you" in out
-    branch = f"loop/{tid}"
+    branch = f"auto-mate/{tid}"
     assert run_git(git_repo, "log", "-1", "--format=%s", branch) == "Add greet"
     assert run_git(git_repo, "rev-parse", "HEAD") == head and run_git(git_repo, "branch", "--show-current") == "main"
 
@@ -145,7 +145,7 @@ def test_approve_yes_alone_never_commits_but_commit_flag_does(env, git_repo):
     env.last = ok(env.run())
     tid = env.task_id()
     out = ok(env.invoke("approve", tid, "--repo", str(git_repo), "--yes", "--commit", "-m", "scripted commit"))
-    assert "Committed" in out and run_git(git_repo, "log", "-1", "--format=%s", f"loop/{tid}") == "scripted commit"
+    assert "Committed" in out and run_git(git_repo, "log", "-1", "--format=%s", f"auto-mate/{tid}") == "scripted commit"
 
 
 def test_reject_and_clean_and_commands_work_from_outside_the_repository(env, git_repo, tmp_path, monkeypatch):
@@ -176,7 +176,7 @@ def test_planner_proposed_criteria_are_confirmed_interactively(env, git_repo):
 def test_agent_failure_exits_1_with_the_reason_and_a_resume_hint(env, git_repo):
     env.use(plan_step(), failure(FailureClass.AGENT_EXECUTION, "claude exited 1"))
     r = env.run()
-    assert r.exit_code == 1 and "FAILED: claude exited 1" in r.output and "loop-engineering resume" in r.output
+    assert r.exit_code == 1 and "FAILED: claude exited 1" in r.output and "auto-mate resume" in r.output
 
 
 def test_max_iterations_failure_is_not_offered_for_resume(env, git_repo):
@@ -211,13 +211,13 @@ def test_dirty_checkout_invalid_repo_and_bad_inputs_are_one_line_errors(env, git
 def test_ctrl_c_exits_130_and_tells_the_user_how_to_continue(env, git_repo):
     env.use(plan_step(), KeyboardInterrupt())
     r = env.run()
-    assert r.exit_code == 130 and "Interrupted" in r.output and "loop-engineering resume" in r.output
+    assert r.exit_code == 130 and "Interrupted" in r.output and "auto-mate resume" in r.output
     assert "FAILED" in ok(env.invoke("history", "--repo", str(git_repo)))
 
 
 def test_cancel_an_idle_task(env, git_repo):
-    from loop_engineering.session import open_session
-    from loop_engineering.orchestrator import Orchestrator
+    from auto_mate.session import open_session
+    from auto_mate.orchestrator import Orchestrator
     orch = Orchestrator(open_session(env.home, git_repo), FakeExecutor())
     t = orch.create_task(TASK, CRITERIA)
     assert "CANCELLED" in ok(env.invoke("cancel", t.task_id, "--repo", str(git_repo)))
@@ -264,7 +264,7 @@ def test_project_list_show_and_remove_never_delete_data_without_purge(env, git_r
     assert env.invoke("project", "remove", slug, "--purge", input="n\n").exit_code == 1
     assert env.home.project(git_repo).db_path.exists()
     assert "Purged" in ok(env.invoke("project", "remove", slug, "--purge", "--yes"))
-    assert not env.home.project(git_repo).dir.exists() and run_git(git_repo, "branch", "--list", "loop/*") != ""
+    assert not env.home.project(git_repo).dir.exists() and run_git(git_repo, "branch", "--list", "auto-mate/*") != ""
 
 
 def test_smoke_test_command_reports_success_and_failure(env):

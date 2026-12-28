@@ -1,4 +1,6 @@
-# Loop Engineering
+# Auto-Mate
+
+*Formerly named Loop Engineering.*
 
 A local-first engineering loop driven by [Claude Code](https://docs.claude.com/en/docs/claude-code).
 Give it a task and a git repository. It plans, implements in an **isolated git worktree**, verifies
@@ -26,9 +28,9 @@ task -> validate -> worktree -> PLAN -> IMPLEMENT -> VERIFY -> EVALUATE --pass--
 ## Install
 
 ```bash
-git clone <this repo> && cd loop-engineering
+git clone <this repo> && cd auto-mate
 uv sync                       # creates .venv with Python >=3.11
-uv run loop-engineering --help
+uv run auto-mate --help
 # or install the command globally:
 uv tool install .
 ```
@@ -36,13 +38,13 @@ uv tool install .
 ## Quickstart
 
 ```bash
-loop-engineering init                          # creates ~/.loop-engineering with a default config
-loop-engineering doctor --repo ~/code/my-app   # checks python, git, claude CLI + login, repo, verification config
+auto-mate init                          # creates ~/.auto-mate with a default config
+auto-mate doctor --repo ~/code/my-app   # checks python, git, claude CLI + login, repo, verification config
 ```
 
 Tell the platform how your repository is verified. It never guesses. Either commit a
-`.loop-engineering.yaml` to the repo (read from `HEAD`) or put the same keys in
-`~/.loop-engineering/projects/<slug>/config.yaml`:
+`.auto-mate.yaml` to the repo (read from `HEAD`) or put the same keys in
+`~/.auto-mate/projects/<slug>/config.yaml`:
 
 ```yaml
 verification:
@@ -55,7 +57,7 @@ More examples (Python, Node, Maven) are in [docs/configuration.md](docs/configur
 
 ```bash
 cd ~/code/my-app            # must be a git repo with a clean working tree and at least one commit
-loop-engineering run --task "Add retry with backoff to the HTTP client" \
+auto-mate run --task "Add retry with backoff to the HTTP client" \
   -c "Failed requests are retried up to 3 times with exponential backoff" \
   -c "There is a unit test covering the retry path"
 ```
@@ -66,13 +68,13 @@ implemented (`--yes` accepts them for scripting). When the loop finishes you get
 ```
 Verified. Task 20261228-082747-44be is waiting for your approval (nothing committed, merged or pushed).
   review:  cd <worktree> && git diff <base>
-  accept:  loop-engineering approve 20261228-082747-44be
-  decline: loop-engineering reject 20261228-082747-44be --reason ...
+  accept:  auto-mate approve 20261228-082747-44be
+  decline: auto-mate reject 20261228-082747-44be --reason ...
 ```
 
 ```bash
-loop-engineering approve <id>          # asks: approve? then: commit to the task branch? (default: no)
-loop-engineering clean <id>            # remove the worktree when you are done (branch kept if it has commits)
+auto-mate approve <id>          # asks: approve? then: commit to the task branch? (default: no)
+auto-mate clean <id>            # remove the worktree when you are done (branch kept if it has commits)
 ```
 
 Merging is always yours: the platform never merges, pushes, deploys or touches your branch.
@@ -106,8 +108,8 @@ Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interru
 Instead of writing `--task` and `-c` flags by hand, let Claude interview you and hand the result to the loop.
 
 ```bash
-uv tool install .               # puts `loop-engineering` on your PATH (the skill calls it)
-loop-engineering install-skill  # copies the skill to ~/.claude/skills: available in every repo
+uv tool install .               # puts `auto-mate` on your PATH (the skill calls it)
+auto-mate install-skill  # copies the skill to ~/.claude/skills: available in every repo
 ```
 
 Then, in Claude Code inside the repository (the skill is manual-only; Claude never starts it by itself):
@@ -121,10 +123,10 @@ Then, in Claude Code inside the repository (the skill is manual-only; Claude nev
    reproduction, expected vs actual, and a regression-test criterion. It pushes back on vague criteria ("how would a
    test check that?") and never invents requirements.
 2. **Draft and confirm.** You see the whole ticket and nothing is saved until you confirm it.
-3. **Save.** `loop-engineering ticket create` validates it (a bug must have reproduction steps, every ticket needs
+3. **Save.** `auto-mate ticket create` validates it (a bug must have reproduction steps, every ticket needs
    testable acceptance criteria) and stores it under the project's own `tickets/` directory.
 4. **Mirror to Plane (optional).** Only if you configured it, and only after you say yes (see below).
-5. **Hand off.** It asks "run it now?". On yes it runs `loop-engineering run --ticket ID`. The ticket's acceptance
+5. **Hand off.** It asks "run it now?". On yes it runs `auto-mate run --ticket ID`. The ticket's acceptance
    criteria become the task's **binding** criteria (the planner cannot replace them), the ticket title becomes the
    commit subject if you later approve with a commit, and the ticket's status is derived from its tasks
    (`open`, `in progress`, `awaiting approval`, `done`), so the two cannot disagree.
@@ -134,15 +136,15 @@ The skill never writes or runs code itself. It pre-approves only local, harmless
 permission prompt, on top of the question the skill asks you.
 
 ```bash
-loop-engineering ticket list                       # tickets and their derived status
-loop-engineering ticket show tkt-20261228-101010-ab12
-loop-engineering run --ticket tkt-20261228-101010-ab12
+auto-mate ticket list                       # tickets and their derived status
+auto-mate ticket show tkt-20261228-101010-ab12
+auto-mate run --ticket tkt-20261228-101010-ab12
 ```
 
 ### Plane (optional)
 
-Add this to `~/.loop-engineering/config.yaml` or the project's `config.yaml` (a repository's own
-`.loop-engineering.yaml` is **not** allowed to set it) and export your key:
+Add this to `~/.auto-mate/config.yaml` or the project's `config.yaml` (a repository's own
+`.auto-mate.yaml` is **not** allowed to set it) and export your key:
 
 ```yaml
 integrations:
@@ -155,9 +157,9 @@ integrations:
 
 ```bash
 export PLANE_API_KEY=...                           # Plane: Profile Settings > Personal Access Tokens
-loop-engineering doctor --repo .                   # read-only check that the key, workspace and project work
-loop-engineering ticket publish TKT --dry-run      # shows exactly what would be sent and where
-loop-engineering ticket publish TKT                # asks, then creates the work item (once)
+auto-mate doctor --repo .                   # read-only check that the key, workspace and project work
+auto-mate ticket publish TKT --dry-run      # shows exactly what would be sent and where
+auto-mate ticket publish TKT                # asks, then creates the work item (once)
 ```
 
 Publishing sends the ticket text to Plane, so it always asks first, never runs twice for the same ticket (a
@@ -166,7 +168,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 
 ## Safety model
 
-- Never touches your checkout or branch: work happens in a **git worktree** on branch `loop/<task-id>`
+- Never touches your checkout or branch: work happens in a **git worktree** on branch `auto-mate/<task-id>`
   created from your committed `HEAD`. A dirty checkout, a non-git path, or a repo with no commits is refused.
 - Never pushes, merges or deploys. A commit happens only if you say yes at `approve`, and only on the task
   branch (`commit` refuses the main checkout or any other branch).
@@ -196,7 +198,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 ## Where things live
 
 ```
-~/.loop-engineering/
+~/.auto-mate/
   config.yaml                     global config
   locks/                          flock files (a held lock = that task has a live process)
   projects/<repo>-<hash>/         one directory per repository: nothing is shared between projects
@@ -214,7 +216,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 uv run pytest            # ~310 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint (rule set configured in pyproject.toml)
-loop-engineering smoke-test   # optional, uses a little real quota
+auto-mate smoke-test   # optional, uses a little real quota
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same gates on Linux (Python 3.11 and 3.12), plus a packaging check; macOS is
@@ -233,11 +235,11 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
 - Concurrent tasks in one project get separate worktrees but there is no conflict detection between their branches (Stage C).
 - On a subscription, cost figures are API-equivalent *estimates*; parallel tasks share your usage quota. A usage-limit stop is recorded as `usage_limit` and is resumable.
 - The verifier reviews statically; test results come from the platform's own check runs.
-- `.loop-engineering.yaml` commands run on your machine like your test suite does; review them like code.
+- `.auto-mate.yaml` commands run on your machine like your test suite does; review them like code.
 - POSIX only.
 - **Plane:** verified against one self-hosted instance (a read-only `doctor` check, then one real publish read back from
   Plane: name, priority, `external_id` and the HTML description were all stored as sent). The automated tests use a local
-  fake server built from Plane's published API docs; other Plane versions are untested. Run `loop-engineering doctor`
+  fake server built from Plane's published API docs; other Plane versions are untested. Run `auto-mate doctor`
   and `ticket publish --dry-run` before your first publish.
 - The interview runs in *your* Claude Code session, so it uses that session's model and quota, not the platform's
   routing. Its quality depends on that model and on how much you answer; the ticket validation only checks structure.

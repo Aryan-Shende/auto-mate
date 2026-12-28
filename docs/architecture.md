@@ -66,7 +66,7 @@ are resumable; exhausting the iteration budget is not.
 
 ## Isolation (the part that matters most)
 
-1. Work happens in `git worktree add -b loop/<id> <path> <HEAD sha>`. A dirty checkout, non-git path, or repo
+1. Work happens in `git worktree add -b auto-mate/<id> <path> <HEAD sha>`. A dirty checkout, non-git path, or repo
    without commits is refused. The user's branch and files are never modified.
 2. Commits happen only on explicit approval, only on the task branch (`commit_all` refuses the main checkout
    and any other branch). There is no code path that merges, pushes or deploys.
@@ -92,12 +92,12 @@ are resumable; exhausting the iteration budget is not.
 /ask-to-develop-a-feature  (user's interactive Claude Code session: interview, draft, human confirmation)
         │  JSON on stdin
         ▼
-loop-engineering ticket create  ── validates (TicketDraft) ──► projects/<slug>/tickets/<id>.json
+auto-mate ticket create  ── validates (TicketDraft) ──► projects/<slug>/tickets/<id>.json
         │                                                          │ optional, human-confirmed
         │                                                          ▼
         │                                                   ticket publish ──► Plane work item
         ▼
-loop-engineering run --ticket <id>  ──►  Task(ticket_id, description, binding criteria)  ──►  the loop (unchanged)
+auto-mate run --ticket <id>  ──►  Task(ticket_id, description, binding criteria)  ──►  the loop (unchanged)
 ```
 
 The orchestrator stays ticket-agnostic: the CLI loads the ticket and passes description, criteria and the link;

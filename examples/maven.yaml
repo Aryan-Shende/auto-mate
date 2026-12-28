@@ -1,4 +1,4 @@
-# Example per-repository configuration for a Maven project (commit as .loop-engineering.yaml).
+# Example per-repository configuration for a Maven project (commit as .auto-mate.yaml).
 verification:
   timeout_seconds: 1800
   env_extra: [JAVA_HOME, MAVEN_OPTS]   # only these (plus the default allow-list) reach the checks

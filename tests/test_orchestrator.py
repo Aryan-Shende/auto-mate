@@ -12,11 +12,11 @@ import pytest
 from conftest import run_git
 from fakes import FakeExecutor, failure, result
 from harness import CRITERIA, GOOD, PLAN, REPORT, TASK, implement, make_orchestrator, make_session, plan_step, review
-from loop_engineering.context import render_context
-from loop_engineering.errors import ConfigError, FailureClass, InvalidTransition, IsolationError, LoopEngineeringError
-from loop_engineering.locks import FileLock
-from loop_engineering.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S
-from loop_engineering.orchestrator import Orchestrator
+from auto_mate.context import render_context
+from auto_mate.errors import ConfigError, FailureClass, InvalidTransition, IsolationError, AutoMateError
+from auto_mate.locks import FileLock
+from auto_mate.models import AgentRole, ApprovalStatus, RunStatus, TaskStatus as S
+from auto_mate.orchestrator import Orchestrator
 
 
 def td(orch: Orchestrator, task_id: str) -> Path:
@@ -92,7 +92,7 @@ def test_cancelling_an_idle_task_is_immediate_and_final(home, git_repo):
 
 
 def test_sigterm_cancels_a_running_task_cleanly(home, git_repo):
-    """What `loop-engineering cancel` does to a task running in another terminal."""
+    """What `auto-mate cancel` does to a task running in another terminal."""
 
     def get_cancelled(request):
         os.kill(os.getpid(), signal.SIGTERM)
@@ -131,7 +131,7 @@ def test_a_task_cannot_run_twice_at_once(home, git_repo):
     held = FileLock(home.task_lock_path(orch.session.project, task.task_id))
     assert held.acquire()
     try:
-        with pytest.raises(LoopEngineeringError, match="already running"):
+        with pytest.raises(AutoMateError, match="already running"):
             orch.run(task.task_id)
     finally:
         held.release()
@@ -193,17 +193,31 @@ def test_invalid_task_input_is_a_clear_error_and_leaves_no_worktree(home, git_re
         orch.create_task("fix", CRITERIA)
     with pytest.raises(ConfigError, match="unique"):
         orch.create_task(TASK, ["same", "same"])
-    assert run_git(git_repo, "branch", "--list", "loop/*") == "" and orch.store.list_tasks() == []
+    assert run_git(git_repo, "branch", "--list", "auto-mate/*") == "" and orch.store.list_tasks() == []
 
 
 def test_unconfigured_verification_is_refused_before_starting(home, git_repo):
-    from loop_engineering.session import open_session
-    from loop_engineering.orchestrator import Orchestrator
+    from auto_mate.session import open_session
+    from auto_mate.orchestrator import Orchestrator
     project = home.project(git_repo)
     project.ensure()
     orch = Orchestrator(open_session(home, git_repo), FakeExecutor())
     with pytest.raises(ConfigError, match="no required 'test' check"):
         orch.create_task(TASK, CRITERIA)
+
+
+def test_only_the_current_repo_config_file_name_is_honoured_and_the_old_one_fails_safe(home, git_repo):
+    from auto_mate.session import open_session
+    check = "verification:\n  checks:\n    - {name: tests, kind: test, command: [pytest, -q]}\n"
+    (git_repo / ".loop-engineering.yaml").write_text(check)  # the pre-rename file name
+    run_git(git_repo, "add", "-A")
+    run_git(git_repo, "commit", "-q", "-m", "config under the old name")
+    with pytest.raises(ConfigError, match="no required 'test' check"):  # ignored, so nothing runs without configured checks
+        Orchestrator(open_session(home, git_repo), FakeExecutor()).create_task(TASK, CRITERIA)
+    (git_repo / ".auto-mate.yaml").write_text(check)
+    run_git(git_repo, "add", "-A")
+    run_git(git_repo, "commit", "-q", "-m", "config under the current name")
+    assert Orchestrator(open_session(home, git_repo), FakeExecutor()).create_task(TASK, CRITERIA).task_id
 
 
 def test_task_budget_exhaustion_stops_the_loop(home, git_repo):

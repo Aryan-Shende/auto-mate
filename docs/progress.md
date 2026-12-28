@@ -7,7 +7,7 @@
   `errors.py` (failure classes; only implementation/verification failures are retryable).
 - `config.py` + `data/default_config.yaml`: layered config with a restricted repo-file whitelist
   (`verification.checks|timeout_seconds`, `context.hints`); read-only enforcement for planner/verifier permissions.
-- `home.py`: `~/.loop-engineering/` with one directory per project (own DB, runtime, worktrees, config, notes).
+- `home.py`: `~/.auto-mate/` with one directory per project (own DB, runtime, worktrees, config, notes).
 - `store.py`: per-project SQLite (WAL, busy timeout), atomic `transition()` that validates + persists reason/timestamps.
 - `locks.py`: flock-based task/git locks; a held task lock means the task has a live process.
 - `redact.py`, `logs.py`, `context.py`.
@@ -27,7 +27,7 @@ Decisions made while building:
 - `executors/claude.py`: capability discovery from `claude --help` (isolation flags mandatory, others degrade),
   argv arrays only, prompt via stdin, new process group killed on timeout/interrupt, normalized results,
   failure classification (model rejected, auth, usage limit, budget, generic), secret redaction.
-- `smoke.py`: one cheap structured call (`loop-engineering smoke-test` wires to it in M5).
+- `smoke.py`: one cheap structured call (`auto-mate smoke-test` wires to it in M5).
 
 Verified against the real CLI 2.1.220 (subscription login, no API key):
 - Isolation flags work: `--setting-sources project,local --strict-mcp-config --no-session-persistence` leave
@@ -131,3 +131,17 @@ Not widened: a project `permissions.allow` rule (the platform's policy held), an
 `.claude/settings.json` is denied by Claude Code, so an agent cannot plant a hook for a later session. `--setting-sources ""`
 stopped both effects (so did `local` or `user` alone; `disableAllHooks` alone stopped the hook but not the `CLAUDE.md`).
 The flag is now `""`. Findings are repo-content effects, not model effects.
+
+## Rename: Loop Engineering -> Auto-Mate (branch `chore/rename-auto-mate`)
+
+Package `auto_mate`, command and distribution `auto-mate`, `AUTO_MATE_HOME`, `~/.auto-mate`, repository config file
+`.auto-mate.yaml`, base exception `AutoMateError`, commit trailer `Auto-Mate-Task:`, Plane `external_source` `auto-mate`,
+and new task branches `auto-mate/<id>`. The concept words stay: the `loop:` config section, `LoopController`, `loop.py`
+and "engineering loop" describe the loop, not the product.
+
+No history was rewritten and no compatibility shim was added (the public repository had no clones, forks or visitors, and
+no real platform home existed). Consequences, all fail-safe and pinned by tests: the old environment variable is ignored,
+a committed `.loop-engineering.yaml` is ignored (the platform then refuses to start for lack of configured checks), tasks
+created before the rename keep the `loop/` branch names stored in their rows, and Plane work items created earlier keep
+`external_source: loop-engineering`. The skill's pre-approved command patterns were renamed in the same change so no
+pre-approval for the old command name remains.

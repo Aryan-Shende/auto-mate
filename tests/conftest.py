@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from loop_engineering.config import Config, build_config
-from loop_engineering.home import Home, Project
-from loop_engineering.models import Task
-from loop_engineering.store import Store
+from auto_mate.config import Config, build_config
+from auto_mate.home import Home, Project
+from auto_mate.models import Task
+from auto_mate.store import Store
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
@@ -28,7 +28,7 @@ def _reset_logging():
     """CLI/session setup attaches handlers to the package logger; never let them outlive a test."""
     yield
     import logging
-    logging.getLogger("loop_engineering").handlers.clear()
+    logging.getLogger("auto_mate").handlers.clear()
 
 
 @pytest.fixture
