@@ -69,10 +69,10 @@ class AgentRunner:
             return self._parse(result, schema), result
         except AgentOutputError as first:
             log.warning("malformed %s output; one repair attempt", role.value, extra={"task_id": task.task_id})
-            repair = (
-                f"{prompt}\n\n---\nYour previous reply was rejected: {first}\n"
-                f"Previous reply (truncated):\n{result.result_text[:_TAIL]}\n"
-                "Reply again with ONLY a JSON object that matches the schema."
+            repair = (  # both parts derive from the agent's own output (the error can echo its JSON keys): data, not instructions
+                f"{prompt}\n\n---\nYour previous reply was rejected. Reply again with ONLY a JSON object that matches the schema.\n\n"
+                f"{prompts.fenced('rejection_reason (untrusted: derived from your earlier output)', str(first))}\n\n"
+                f"{prompts.fenced('previous_reply (untrusted: your earlier output, truncated)', result.result_text[:_TAIL])}"
             )
             retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path)
             return self._parse(retry, schema), retry

@@ -117,6 +117,10 @@ Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interru
 - Each agent call is stateless: `--no-session-persistence --setting-sources project,local --strict-mcp-config`
   keep your global hooks/plugins/MCP servers/CLAUDE.md out (verified against Claude Code 2.1.220).
 - Secrets: known token shapes and `*_KEY/TOKEN/SECRET=...` assignments are redacted from logs, reports and stored output.
+- Untrusted text (tasks, notes, repo content, test output, agent replies) enters prompts inside `<<<DATA ... DATA>>>`
+  blocks, and lookalike markers inside that text are rewritten (`DATA>>>` becomes `DATA[>>>]`) so it cannot close a block
+  or forge another. This is a mitigation, not a boundary: what limits an agent that is misled anyway is the permission
+  model above (read-only roles, worktree-confined files, no network, platform-run checks, your approval).
 - A score can never override a failed gate; the evaluator never trusts the implementer's claims.
 
 ## Where things live
