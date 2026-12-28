@@ -1,9 +1,12 @@
 name: CI
 
 # Frugal on purpose. Standard GitHub-hosted runners are free for public repositories, but a private repository on the
-# Free plan only gets about $12/month of included usage and macOS costs roughly 10x Linux. So: standard runner labels
-# only (larger runners are billed even when public), few jobs, macOS only for pull requests and main, no CI for
-# docs-only changes, short timeouts, superseded runs cancelled, and no schedules, caches or artifacts.
+# Free plan only gets about $12/month of included usage. So: standard runner labels only (larger runners are billed
+# even when public), few jobs, no CI for docs-only changes, short timeouts, superseded runs cancelled, and no
+# schedules, caches or artifacts.
+#
+# There is deliberately no macOS job: free macOS arm64 runners are capacity-constrained, and the job waited 15 minutes
+# for a runner and was cancelled (twice), which marked every run as failed. macOS is verified locally instead.
 #
 # Read-only on purpose: no secrets, no write permissions, no pull_request_target. Third-party actions are pinned to
 # commit SHAs because tags can be moved. Caching is off so a pull request can never poison a cache.
@@ -57,19 +60,3 @@ jobs:
           "$RUNNER_TEMP/venv/bin/loop-engineering" ticket schema > /dev/null
           "$RUNNER_TEMP/venv/bin/loop-engineering" install-skill --dir "$RUNNER_TEMP/skills"
           test -s "$RUNNER_TEMP/skills/ask-to-develop-a-feature/SKILL.md"
-
-  macos:
-    name: tests (macos-latest, python 3.12)
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: macos-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          python-version: "3.12"
-          enable-cache: false
-      - run: uv sync --locked
-      - run: uv run pytest

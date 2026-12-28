@@ -217,7 +217,8 @@ uv run ruff check src    # lint (rule set configured in pyproject.toml)
 loop-engineering smoke-test   # optional, uses a little real quota
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same gates on Linux and macOS, plus a packaging check. `CLAUDE.md` holds the
+CI (`.github/workflows/ci.yml`) runs the same gates on Linux (Python 3.11 and 3.12), plus a packaging check; macOS is
+verified locally because free macOS CI runners are capacity-constrained. `CLAUDE.md` holds the
 working rules for Claude sessions in this repository.
 
 Tests run the real orchestrator, git worktrees, SQLite and check subprocesses. Only the AI engine is

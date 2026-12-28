@@ -21,7 +21,8 @@ uv run mypy
 uv run ruff check src
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same gates on Linux and macOS, plus a packaging check.
+CI (`.github/workflows/ci.yml`) runs the same gates on Linux, plus a packaging check. There is no macOS job (free macOS
+runners are capacity-constrained), so run the gates on macOS yourself before relying on a change there.
 
 ## How to work
 
