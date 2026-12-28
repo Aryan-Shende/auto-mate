@@ -279,3 +279,7 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
 - The interview runs in *your* Claude Code session, so it uses that session's model and quota, not the platform's
   routing. Its quality depends on that model and on how much you answer; the ticket validation only checks structure.
 - Nothing is synced back to Plane (status, approval, branch). Other trackers (GitHub, Jira) are not implemented.
+
+## License
+
+[MIT](LICENSE)

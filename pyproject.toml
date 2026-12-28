@@ -3,6 +3,8 @@ name = "auto-mate"
 version = "0.1.0"
 description = "Local-first single-agent autonomous engineering loop driven by Claude Code."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.7",
