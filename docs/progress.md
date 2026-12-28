@@ -121,3 +121,13 @@ plain-text questions); a retry iteration against the real model.
 Decisions: Plane config is platform-owned and https-only (localhost excepted); no redirects are followed; the API key
 comes from an environment variable only; no tracker interface until a second tracker exists; project-scope skill
 install was left out because writing `.claude/` into a target repo would dirty it and block the loop's clean-checkout rule.
+
+## Correction: repository-level Claude config (branch `fix/agent-setting-sources`)
+
+The M2 isolation check above used `--setting-sources project,local`. That excluded the *user's* config but opted in to the
+*target repository's*: an experiment with a hostile repo showed its `.claude/settings.json` `SessionStart` hook running a
+command as the user in an agent session (including the read-only roles), and its `CLAUDE.md` being obeyed as instructions.
+Not widened: a project `permissions.allow` rule (the platform's policy held), and the implementer's `Write` to
+`.claude/settings.json` is denied by Claude Code, so an agent cannot plant a hook for a later session. `--setting-sources ""`
+stopped both effects (so did `local` or `user` alone; `disableAllHooks` alone stopped the hook but not the `CLAUDE.md`).
+The flag is now `""`. Findings are repo-content effects, not model effects.

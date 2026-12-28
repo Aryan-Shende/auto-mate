@@ -132,10 +132,13 @@ class ClaudeCodeExecutor(Executor):
             raise ConfigError(f"model {model!r} is not in routing.allowed_models {self.routing.allowed_models}")
         effort = (req.effort or setting.effort).value
 
+        # `--setting-sources ""` loads NO settings at all. `project` would load the target repository's own
+        # `.claude/settings.json` (its hooks run commands as the user at session start, in every role) and its
+        # CLAUDE.md (obeyed as instructions, outside our prompt fences). Verified live against Claude Code 2.1.220.
         argv = [
             self._resolve_executable(), "--print", "--output-format", "json",
             "--permission-mode", "dontAsk",  # never prompt, never bypass: unlisted tools are denied
-            "--no-session-persistence", "--setting-sources", "project,local", "--strict-mcp-config",
+            "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config",
         ]  # fmt: skip
         used_model = used_effort = None
         if caps.has("--model"):

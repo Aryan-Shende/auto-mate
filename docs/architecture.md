@@ -76,9 +76,12 @@ are resumable; exhausting the iteration budget is not.
    `../`, and symlink escapes. `permissions.py` generates the scoped form from friendly config names;
    `tests/test_agents.py::test_file_tools_are_scoped_to_the_worktree_never_bare` pins it. `git diff --output=PATH`
    is a write primitive inside an allowed read-only command, so it is denied explicitly.
-4. Isolation flags on every call: `--no-session-persistence --setting-sources project,local --strict-mcp-config`
+4. Isolation flags on every call: `--no-session-persistence --setting-sources "" --strict-mcp-config`
    plus `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`; the child env has `ANTHROPIC_API_KEY`/`AUTH_TOKEN` and secret-looking
-   variables removed. Without those flags, a user's global hooks, plugins and MCP servers load into agent runs.
+   variables removed. Without those flags, a user's global hooks, plugins and MCP servers load into agent runs, and
+   with `project` among the sources the *target repository's* `.claude/settings.json` hooks would run commands as the
+   user and its `CLAUDE.md` would be obeyed as instructions, in every role, before any approval. These flags are the
+   same for every role, tier, model and effort (pinned by a test). Repo-controlled text reaches agents only as fenced data.
 5. Verification commands come from config only, run as argv in an allow-listed environment. The repo-committed
    config is read from `HEAD`, so neither an agent nor uncommitted edits can change what "passing" means, and it
    can only set verification keys.

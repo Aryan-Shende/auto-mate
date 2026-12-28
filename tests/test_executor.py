@@ -71,7 +71,7 @@ def test_command_is_an_isolated_argv_array_and_prompt_goes_via_stdin(fake_cli, l
     for flag in ("--no-session-persistence", "--strict-mcp-config"):
         assert flag in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-    assert argv[argv.index("--setting-sources") + 1] == "project,local"
+    assert argv[argv.index("--setting-sources") + 1] == ""  # no settings sources: not the user's, not the target repo's
     assert argv[argv.index("--tools") + 1] == "Bash,Read"
     assert argv[argv.index("--allowedTools") + 1 :][:2] == ["Read", "Bash(git diff *)"]
     assert argv[argv.index("--max-budget-usd") + 1] == "2.5"
@@ -85,6 +85,40 @@ def test_explicit_tool_list_is_offered_separately_from_permission_rules(fake_cli
     assert argv[argv.index("--allowedTools") + 1 :][:1] == ["Read(./**)"]  # ...but only governed by the scoped Read rule
     make_executor(fake_cli).execute(request(tmp_path, tools=[], allowed_tools=[]))
     assert recorded(log)["argv"][recorded(log)["argv"].index("--tools") + 1] == ""  # no tools at all
+
+
+def test_isolation_and_permission_flags_are_identical_for_every_role_tier_model_and_effort(fake_cli, log, tmp_path):
+    """Security requirements are never model-specific: only --model and --effort may differ between invocations."""
+    from loop_engineering.config import build_config
+    from loop_engineering.permissions import tools_for
+
+    cfg = build_config({"verification": {"checks": [{"name": "t", "kind": "test", "command": ["pytest", "-q"]}]}})
+    ex = make_executor(fake_cli)
+
+    def without_model_flags(argv: list[str]) -> list[str]:
+        out, skip = [], False
+        for a in argv[1:]:  # argv[0] is the executable path
+            if skip:
+                skip = False
+            elif a in ("--model", "--effort"):
+                skip = True
+            else:
+                out.append(a)
+        return out
+
+    for role in AgentRole:
+        policy = tools_for(role, cfg)
+        shapes = set()
+        for tier in Tier:
+            for pin in (None, "haiku", "sonnet", "opus"):
+                for effort in (None, Effort.LOW, Effort.MAX):
+                    req = request(tmp_path, role=role, tier=tier, model_override=pin, effort=effort, tools=policy.offered,
+                                  allowed_tools=policy.allow, disallowed_tools=policy.deny)  # fmt: skip
+                    argv, _, _ = ex.build_command(req)
+                    shapes.add(tuple(without_model_flags(argv)))
+        assert len(shapes) == 1, f"{role.value}: security-relevant flags vary with the model"
+        (shape,) = shapes
+        assert shape[shape.index("--setting-sources") + 1] == "" and "--strict-mcp-config" in shape
 
 
 def test_tier_effort_and_model_pin_resolution(fake_cli, log, tmp_path):

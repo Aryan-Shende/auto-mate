@@ -180,8 +180,12 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 - Verification commands come only from configuration (never from an agent), run as argv arrays (no shell)
   with an allow-listed environment, in the worktree, with timeouts. A repo-committed config can only set
   `verification.checks|timeout_seconds` and `context.hints`, never safety settings.
-- Each agent call is stateless: `--no-session-persistence --setting-sources project,local --strict-mcp-config`
-  keep your global hooks/plugins/MCP servers/CLAUDE.md out (verified against Claude Code 2.1.220).
+- Each agent call is stateless and loads no Claude configuration: `--no-session-persistence --setting-sources ""
+  --strict-mcp-config` keep out your global hooks, plugins, MCP servers and CLAUDE.md **and the target repository's own
+  `.claude/` hooks and `CLAUDE.md`**. Tested live against Claude Code 2.1.220: with `project` enabled, a hook committed
+  in the repo ran a command as you in every role and the repo's `CLAUDE.md` steered the agent; with `""` neither happens.
+  A repository's conventions reach the agents only through `context.hints` and your `notes.md`, as fenced data.
+  This depends on the CLI's behaviour, so re-test after Claude Code upgrades.
 - Secrets: known token shapes and `*_KEY/TOKEN/SECRET=...` assignments are redacted from logs, reports and stored output.
 - Untrusted text (tasks, notes, repo content, test output, agent replies) enters prompts inside `<<<DATA ... DATA>>>`
   blocks, and lookalike markers inside that text are rewritten (`DATA>>>` becomes `DATA[>>>]`) so it cannot close a block
