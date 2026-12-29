@@ -29,10 +29,12 @@ from auto_mate.models import (
     ImplementationReport,
     InvestigationReport,
     Iteration,
+    ModelTokens,
     Plan,
     ReviewReport,
     RunStatus,
     Tier,
+    Usage,
 )
 from auto_mate.permissions import ALWAYS_DENY, tools_for
 from auto_mate.routing import Route
@@ -77,6 +79,14 @@ def test_planner_returns_validated_plan_and_persists_the_execution(env, store, t
     assert Path(row.output_reference).read_text().count("role: planner") == 1
 
 
+def test_token_usage_is_stored_on_the_execution_row(env, store, tmp_path):
+    usage = Usage(models={"fake-model": ModelTokens(input=10, output=20, cache_read=30, cache_write=40)}, turns=2)
+    ex, runner, task = env(result(INV, usage=usage))
+    run_planner(runner, task, tmp_path)
+    [row] = store.list_executions(task.task_id)
+    assert row.usage == usage and row.attempt == 1
+
+
 def test_logs_are_redacted(env, tmp_path):
     ex, runner, task = env(result(INV))
     ex.steps[0] = lambda req: result(INV).model_copy(update={"stdout": "ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnop"})
@@ -91,6 +101,13 @@ def test_json_in_result_text_is_accepted_when_structured_output_is_absent(env, t
 
 
 # -------------------------------------------------------- malformed output
+
+
+def test_the_repair_is_recorded_as_attempt_two_with_its_own_usage(env, store, tmp_path):
+    first, second = (Usage(models={"fake-model": ModelTokens(input=n)}) for n in (11, 22))
+    ex, runner, task = env(result({"summary": "no steps"}, usage=first), result(INV, usage=second))
+    run_planner(runner, task, tmp_path)
+    assert [(r.attempt, r.usage) for r in store.list_executions(task.task_id)] == [(1, first), (2, second)]
 
 
 def test_malformed_output_gets_exactly_one_repair_attempt(env, store, tmp_path):

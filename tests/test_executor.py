@@ -17,7 +17,7 @@ from auto_mate.config import ClaudeConfig, RoutingConfig
 from auto_mate.errors import ConfigError, FailureClass
 from auto_mate.executors.base import ExecutionRequest
 from auto_mate.executors.claude import ClaudeCodeExecutor
-from auto_mate.models import AgentRole, Effort, RunStatus, Tier
+from auto_mate.models import AgentRole, Effort, ModelTokens, RunStatus, Tier
 
 
 
@@ -60,6 +60,44 @@ def test_success_normalizes_structured_output_cost_and_metadata(fake_cli, log, t
     assert result.structured_output == {"ok": True} and result.cost_usd == 0.02
     assert (result.model, result.effort) == ("sonnet", "medium")
     assert result.session_id == "s1" and result.completed_at >= result.started_at
+
+
+def test_token_usage_comes_from_the_per_model_tally(fake_cli, log, tmp_path):
+    usage = make_executor(fake_cli).execute(request(tmp_path)).usage
+    assert usage is not None and set(usage.models) == {"sonnet-x", "haiku-x"}
+    assert usage.models["sonnet-x"] == ModelTokens(input=100, output=60, cache_read=300, cache_write=200, cost_usd=0.015)
+    # the top-level block of the same payload says 5 input / 40 output: only the per-model tally is complete
+    assert usage.total() == ModelTokens(input=110, output=65, cache_read=300, cache_write=200)
+    assert (usage.turns, usage.api_ms) == (3, 1500)
+
+
+def test_token_usage_falls_back_to_the_top_level_block_under_the_requested_model(fake_cli, log, tmp_path):
+    usage = make_executor(fake_cli).execute(request(tmp_path, prompt="FALLBACK go")).usage
+    assert usage is not None and usage.models == {"sonnet": ModelTokens(input=5, output=40, cache_read=300, cache_write=200)}
+
+
+def test_a_reply_without_token_data_still_succeeds_and_records_none(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="NOUSAGE go"))
+    assert result.ok and result.usage is None and result.cost_usd == 0.02
+
+
+def test_corrupt_token_data_never_breaks_the_run(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="HOSTILE go"))
+    assert result.ok and result.structured_output == {"ok": True}  # the run is unaffected
+    assert result.usage is not None and set(result.usage.models) == {"odd", "big"}  # the non-object entry is ignored
+    assert result.usage.models["odd"] == ModelTokens()  # Infinity, negative, text and bool all count as nothing
+    assert result.usage.models["big"].input == 10**12 and result.usage.models["big"].cost_usd is None  # clamped; not a usable amount
+    assert (result.usage.turns, result.usage.api_ms) == (None, None)
+
+
+def test_a_failed_call_still_reports_what_it_spent(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="BUDGET go"))
+    assert result.status is RunStatus.FAILED and result.usage is not None and result.usage.total().output == 65
+
+
+def test_a_timed_out_call_has_no_token_data(fake_cli, log, tmp_path):
+    result = make_executor(fake_cli).execute(request(tmp_path, prompt="SLEEP", timeout_seconds=1))
+    assert result.status is RunStatus.TIMED_OUT and result.usage is None
 
 
 def test_command_is_an_isolated_argv_array_and_prompt_goes_via_stdin(fake_cli, log, tmp_path):

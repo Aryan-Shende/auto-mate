@@ -21,12 +21,13 @@ from auto_mate.executors.base import Executor
 from auto_mate.executors.claude import ClaudeCodeExecutor
 from auto_mate.home import ENV_HOME, Home, Project
 from auto_mate.locks import is_locked
-from auto_mate.models import Task, TaskStatus
+from auto_mate.models import AgentExecution, AgentRole, Task, TaskStatus
 from auto_mate.orchestrator import Orchestrator
 from auto_mate.session import Session, open_session
 from auto_mate.smoke import run_smoke
 from auto_mate.plane import PlaneClient, publish
 from auto_mate.skills import install_skill
+from auto_mate.stats import Tally, summarize
 from auto_mate.store import Store
 from auto_mate.textsafe import strip_control
 from auto_mate.tickets import TicketDraft, TicketStore, parse_draft, ticket_status
@@ -150,6 +151,26 @@ def _orchestrator(session: Session) -> Orchestrator:
 
 def _kb(size: int) -> str:
     return f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} B"
+
+
+def _tok(n: float) -> str:
+    """Compact token count: exact below 10,000, then 12.3K or 1.23M."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    return f"{n / 1000:.1f}K" if n >= 10_000 else f"{n:.0f}"
+
+
+def _clock(seconds: float) -> str:
+    minutes, secs = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
+
+
+def _usage_cells(e: AgentExecution) -> list[str]:
+    if e.usage is None:
+        return ["-", "-", "-"]
+    t = e.usage.total()
+    return [_tok(t.input), _tok(t.output), f"{_tok(t.cache_read)}/{_tok(t.cache_write)}"]
 
 
 def _when(dt: Any) -> str:
@@ -300,8 +321,8 @@ def task_show(ctx: typer.Context, task_id: str, repo: RepoOpt = None) -> None:
             [[str(i.iteration_number), i.implementation_status, i.verification_status, f"{i.evaluation_score:.0f}" if i.evaluation_score is not None else "-", _when(i.completed_at)] for i in its]))  # fmt: skip
     ex = session.store.list_executions(task_id)
     if ex:
-        typer.echo("\nAgent invocations:\n" + _table(["role", "tier", "model", "effort", "status", "exit", "cost~$", "why"],
-            [[e.agent_role.value, e.tier or "-", e.model or "-", e.effort or "-", e.execution_status.value, str(e.exit_code), f"{e.cost_usd:.3f}" if e.cost_usd is not None else "-", e.routing_reason or "-"] for e in ex]))  # fmt: skip
+        typer.echo("\nAgent invocations:\n" + _table(["role", "tier", "model", "effort", "status", "exit", "in", "out", "cache r/w", "cost~$", "why"],
+            [[e.agent_role.value + (" (repair)" if e.attempt > 1 else ""), e.tier or "-", e.model or "-", e.effort or "-", e.execution_status.value, str(e.exit_code), *_usage_cells(e), f"{e.cost_usd:.3f}" if e.cost_usd is not None else "-", e.routing_reason or "-"] for e in ex]))  # fmt: skip
     typer.echo(f"\nReport: {orch.write_reports(task_id)}")
 
 
@@ -369,6 +390,66 @@ def history(
 def _history_row(slug: str, t: Task) -> list[str]:
     score = f"{t.final_result.score:.0f}" if t.final_result and t.final_result.score is not None else "-"
     return [t.task_id, slug, _status(t.status), f"{t.current_iteration}/{t.maximum_iterations}", score, _when(t.created_at), _safe(t.task_description[:60])]
+
+
+def _load_stats(store: Store, limit: int | None) -> tuple[list[Task], list[AgentExecution]]:
+    tasks = store.list_tasks(limit=limit)
+    return tasks, [e for t in tasks for e in store.list_executions(t.task_id)]
+
+
+def _token_cells(t: Tally, per: int = 1) -> list[str]:
+    return [_tok(t.input / per), _tok(t.output / per), _tok(t.cache_read / per), _tok(t.cache_write / per), f"{t.cost_usd / per:.3f}"]
+
+
+@app.command()
+@guarded
+def stats(
+    ctx: typer.Context,
+    repo: RepoOpt = None,
+    all_projects: Annotated[bool, typer.Option("--all-projects", help="Count every registered project.")] = False,
+    limit: Annotated[int | None, typer.Option(help="Only the most recent N tasks per project.")] = None,
+) -> None:
+    """Where the tokens and money went: per agent role and model, and what one approved task cost."""
+    home = _home(ctx)
+    tasks: list[Task] = []
+    executions: list[AgentExecution] = []
+    if all_projects:
+        label = "all projects"
+        for project in home.projects():
+            if not project.db_path.exists():
+                continue
+            store = Store(project.db_path)
+            more_tasks, more = _load_stats(store, limit)
+            store.close()
+            tasks += more_tasks
+            executions += more
+    else:
+        session = open_session(home, repo or Path.cwd(), register=False)
+        _orchestrator(session)  # reconciles tasks whose process died
+        label = session.project.slug
+        tasks, executions = _load_stats(session.store, limit)
+    if not tasks:
+        typer.echo("No tasks yet.")
+        return
+    s = summarize(tasks, executions)
+    typer.echo(f"{_safe(label)}: {s.tasks} task(s) ({s.approved} approved, {s.failed} failed, {s.tasks - s.approved - s.failed} other); "
+               f"{s.total.calls} model call(s), {s.total.repairs} repair(s)")  # fmt: skip
+    if not s.total.calls:
+        return
+    rows = [[r.value, str(t.calls), str(t.repairs), *_token_cells(t), _clock(t.seconds)] for r in AgentRole if (t := s.by_role.get(r.value))]
+    rows.append(["total", str(s.total.calls), str(s.total.repairs), *_token_cells(s.total), _clock(s.total.seconds)])
+    typer.echo("\n" + _table(["role", "calls", "repairs", "input", "output", "cache read", "cache write", "cost~$", "time"], rows))
+    if s.by_model:
+        typer.echo("\n" + _table(["model", "input", "output", "cache read", "cache write", "cost~$"], [[_safe(name), *_token_cells(t)] for name, t in sorted(s.by_model.items())]))
+    if s.approved:
+        typer.echo(f"\nPer approved task (all spend, including failed and rejected tasks, divided by the {s.approved} approved):\n"
+                   + _table(["input", "output", "cache read", "cache write", "cost~$"], [_token_cells(s.total, s.approved)]))  # fmt: skip
+    else:
+        typer.echo("\nNo task has been approved yet, so there is no per-task figure.")
+    if s.total.no_data:
+        typer.echo(f"\n{s.total.no_data} of {s.total.calls} call(s) reported no tokens (recorded before token tracking, timed out, interrupted, or failed before "
+                   "the CLI answered): their tokens are missing above.")  # fmt: skip
+    typer.secho("\ncost~$ is the CLI's own estimate at API prices; on a subscription login it is not what you are billed.", dim=True)
 
 
 @app.command()
@@ -467,6 +548,10 @@ def smoke_test(ctx: typer.Context) -> None:
     result = run_smoke(make_executor(cfg))
     typer.secho("Claude Code integration works.", fg=typer.colors.GREEN, bold=True)
     typer.echo(f"  model={result.model} effort={result.effort} cost~${result.cost_usd or 0:.4f} time={result.duration_seconds:.1f}s")
+    if result.usage:
+        t = result.usage.total()
+        typer.echo(f"  tokens: input {_tok(t.input)}, output {_tok(t.output)}, cache read {_tok(t.cache_read)}, cache write {_tok(t.cache_write)}"
+                   " (for a near-empty call this is roughly the fixed cost of every invocation)")  # fmt: skip
 
 
 # --------------------------------------------------------------------- plan

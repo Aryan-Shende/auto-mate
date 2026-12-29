@@ -41,6 +41,7 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 | `investigation.py` | Verifies every evidence citation against the base commit, compares changed files with the approved scope, hashes the report | The planner's output is checked mechanically, never trusted; the hash is what a human's approval binds to |
 | `textsafe.py` | Strips terminal escapes, `\r` and bidi controls from untrusted text | Reports and CLI output cannot be forged by agent, repo or test output |
 | `tickets.py` | Validated ticket model, per-project file store (including evidence images), derived status | The only way a human interview enters the loop; criteria it carries are binding; an image is accepted only if its content is one |
+| `stats.py` | Totals of recorded tokens and cost per role and model, repairs, calls that reported nothing, and spend per approved task | Pure; the numbers behind `auto-mate stats`, the measurement any claim about token efficiency has to rest on |
 | `plane.py` | Plane work-item client (stdlib `urllib`), the presigned image upload, and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
 | `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call |
 
@@ -85,6 +86,24 @@ persisted with a timestamp and reason in the `transitions` table.
 
 What this does not claim: the evidence check proves a quote exists where the report says, not that the model drew the
 right conclusion from it. That is why the human reads the report, and why a discrepancy list is part of it.
+
+## Token accounting
+
+Every model invocation stores what it consumed: `AgentExecution.usage` holds tokens per model (input, output, cache
+read, cache write, and the engine's cost estimate), the number of turns and the API time, and `attempt` is 2 for the
+one repair re-ask after a malformed or unverifiable reply. The Claude adapter reads them from the CLI's result object
+(`_usage` in `executors/claude.py`); the engine-neutral contract only carries the `Usage` model.
+
+- It is best-effort and never breaks a run: a missing, renamed or corrupt field reads as nothing (counts clamp to 0 or
+  a ceiling), and the call is recorded without usage.
+- A call that is killed (timeout, Ctrl-C) or fails before the CLI answers reports nothing. `auto-mate stats` counts
+  those calls instead of guessing, so its totals are a floor, not an estimate. The task budget (`task_budget_usd`) has
+  the same blind spot: it only sums costs that were reported.
+- `auto-mate stats` answers "where did the tokens go" per role and per model, and "what does one approved task cost":
+  all spend, including failed and rejected tasks, divided by the number of approved ones.
+- Databases created before this existed are upgraded by `Store._migrate` (additive: two new columns); their old rows
+  read as "first attempt, no token data". An older `auto-mate` cannot read a database that a newer one has upgraded, so
+  upgrade every installed copy together.
 
 ## Failure classes and retries
 
@@ -184,6 +203,11 @@ These are deliberately the *only* seams; nothing speculative was built.
 - Failures are reported as `is_error: true`, sometimes with `subtype: "success"` (an invalid model gave
   `api_error_status: 404`), so classification keys on `is_error`/status, not `subtype`.
 - `total_cost_usd` is present on a subscription login but is an API-equivalent estimate.
+- `modelUsage` is the complete per-model token tally: its `costUSD` values add up to `total_cost_usd` exactly (two live
+  calls, one through the adapter). The top-level `usage` block counted fewer tokens for the same call (20 input tokens
+  against 625 in one sample), so the platform reads `modelUsage` and falls back to `usage` only when it is missing.
+- A near-empty call (`smoke-test`: Haiku, no tools) used 628 input and 4,156 cache-write tokens, about a cent: that is
+  roughly the fixed cost every invocation carries before its prompt. Measure it again after a Claude Code upgrade.
 - `permission_denials` lists blocked calls while the run still "succeeds"; the platform logs them.
 - Prompts go via stdin so they never appear in `ps`.
 - A `Read(//abs/dir/**)` rule (double slash = absolute path) grants read access to exactly that directory, images

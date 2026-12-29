@@ -9,6 +9,7 @@ without isolation. Prompts go through stdin, so they never appear in argv or ``p
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -21,7 +22,7 @@ from typing import Any
 from auto_mate.config import ClaudeConfig, RoutingConfig
 from auto_mate.errors import AgentExecutionError, ConfigError, FailureClass
 from auto_mate.executors.base import ExecutionRequest, ExecutionResult, Executor
-from auto_mate.models import RunStatus, utcnow
+from auto_mate.models import ModelTokens, RunStatus, Usage, utcnow
 from auto_mate.procs import terminate_group
 from auto_mate.redact import SECRET_ENV_NAME, redact
 
@@ -66,6 +67,54 @@ def _classify_failure(payload: dict[str, Any] | None, exit_code: int | None, std
     subtype = (payload or {}).get("subtype")
     prefix = f"{subtype}: " if subtype and subtype != "success" else ""
     return FailureClass.AGENT_EXECUTION, f"{prefix}{text}"
+
+
+_MAX_TOKENS = 10**12  # no real call comes near this; it keeps a corrupt payload from overflowing later arithmetic and display
+
+
+def _count(value: Any) -> int:
+    """A token count from untrusted JSON: anything that is not a plain non-negative number counts as 0. Never raises."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    return min(max(int(value), 0), _MAX_TOKENS)
+
+
+def _dollars(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        amount = float(value)
+    except OverflowError:  # JSON allows integers of any size
+        return None
+    return amount if math.isfinite(amount) and amount >= 0 else None
+
+
+def _usage(payload: dict[str, Any], requested_model: str | None) -> Usage | None:
+    """Token counts from the CLI's result object.
+
+    ``modelUsage`` is the complete per-model tally (live check, Claude Code 2.1.220: its costs add up to ``total_cost_usd``
+    exactly). The top-level ``usage`` block counted fewer tokens for the same call, so it is only a fallback."""
+    models: dict[str, ModelTokens] = {}
+    per_model = payload.get("modelUsage")
+    if isinstance(per_model, dict):
+        for name, m in per_model.items():
+            if isinstance(m, dict):
+                models[str(name)] = ModelTokens(
+                    input=_count(m.get("inputTokens")), output=_count(m.get("outputTokens")),
+                    cache_read=_count(m.get("cacheReadInputTokens")), cache_write=_count(m.get("cacheCreationInputTokens")),
+                    cost_usd=_dollars(m.get("costUSD")),
+                )  # fmt: skip
+    block = payload.get("usage")
+    if not models and isinstance(block, dict):
+        models[requested_model or "unknown"] = ModelTokens(
+            input=_count(block.get("input_tokens")), output=_count(block.get("output_tokens")),
+            cache_read=_count(block.get("cache_read_input_tokens")), cache_write=_count(block.get("cache_creation_input_tokens")),
+        )  # fmt: skip
+    if not models:
+        return None
+    return Usage(models=models, turns=_count(payload.get("num_turns")) or None, api_ms=_count(payload.get("duration_api_ms")) or None)
 
 
 class ClaudeCodeExecutor(Executor):
@@ -225,6 +274,7 @@ class ClaudeCodeExecutor(Executor):
 
         common: dict[str, Any] = {
             "cost_usd": payload.get("total_cost_usd"),
+            "usage": _usage(payload, fields.get("model")),
             "session_id": payload.get("session_id"),
             "permission_denials": payload.get("permission_denials") or [],
             "result_text": str(payload.get("result") or ""),

@@ -109,7 +109,8 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | `run --task T [-c C]...` or `run --ticket ID`, plus `[--repo PATH] [--max-iterations N] [--model M] [--effort E]` | Investigate the task and stop at the plan gate |
 | `plan show ID` / `plan approve ID [--yes]` / `plan revise ID --feedback F` / `plan reject ID --reason R` | Review the investigation; approve it (then the loop runs), have it redone with your feedback, or decline |
 | `history [--all-projects]` | Tasks, newest first (current project by default) |
-| `task show ID` / `task iteration ID N` | State timeline, iterations, agent invocations (tier/model/effort/cost) / one iteration in detail |
+| `task show ID` / `task iteration ID N` | State timeline, iterations, agent invocations (tier/model/effort/tokens/cost) / one iteration in detail |
+| `stats [--all-projects] [--limit N]` | Where the tokens and money went, per agent role and model, and what one approved task cost (all spend, failed tasks included) |
 | `report ID` | The final engineering report (`runtime/tasks/ID/final-report.md`) |
 | `approve ID [--commit/--no-commit] [-m MSG] [--yes]` | Human approval gate; optional **local** commit on the task branch |
 | `reject ID --reason R` | Decline a verified task |
@@ -117,7 +118,7 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | `resume ID` | Explicit recovery of a FAILED task: shows what it found in the worktree first, then asks |
 | `clean ID [--force]` | Remove the worktree; never drops a branch holding commits; `--force` discards uncommitted work |
 | `project list\|show\|remove` | Manage registered projects; `remove --purge` asks before deleting data |
-| `smoke-test` | Optional live check of the real Claude Code integration (one cheap call) |
+| `smoke-test` | Optional live check of the real Claude Code integration (one cheap call; prints its token cost, the fixed overhead of a call) |
 | `install-skill [--dir D] [--force]` | Install the `/build-fix-refactor-chore` slash command for Claude Code |
 | `ticket schema` / `create [--attach IMAGE]...` / `list` / `show ID` | The ticket format; save a validated ticket (JSON on stdin or `--file`) with up to 5 evidence images; list with derived status; show with its images and tasks |
 | `ticket publish ID [--dry-run] [--yes]` | Create a Plane work item from a ticket, once, and upload its images, after confirmation. Run again after a failure to upload only the missing images |
@@ -265,7 +266,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 ## Development
 
 ```bash
-uv run pytest            # ~470 tests, no Claude subscription or external network needed
+uv run pytest            # ~490 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint (rule set configured in pyproject.toml)
 auto-mate smoke-test   # optional, uses a little real quota

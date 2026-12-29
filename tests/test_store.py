@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from conftest import make_task
@@ -11,8 +13,10 @@ from auto_mate.models import (
     AgentRole,
     FinalResult,
     Iteration,
+    ModelTokens,
     RunStatus,
     TaskStatus as S,
+    Usage,
     VerificationResult,
 )
 from auto_mate.store import Store
@@ -83,6 +87,45 @@ def test_iterations_executions_and_verifications_link_up(store: Store):
     assert store.list_executions("t1", AgentRole.PLANNER) == []
     assert store.list_verifications("t1", it.iteration_id)[0].check_name == "tests"
     assert store.task_cost("t1") == 0.5
+
+
+def test_token_usage_and_attempt_round_trip(store: Store):
+    store.create_task(make_task())
+    usage = Usage(models={"m": ModelTokens(input=1, output=2, cache_read=3, cache_write=4, cost_usd=0.5)}, turns=2, api_ms=900)
+    repair = store.create_execution(AgentExecution(task_id="t1", agent_role=AgentRole.PLANNER, attempt=2))
+    store.update_execution(repair.execution_id, usage=usage)
+    store.create_execution(AgentExecution(task_id="t1", agent_role=AgentRole.PLANNER))
+    got_repair, got_first = store.list_executions("t1")
+    assert (got_repair.attempt, got_repair.usage) == (2, usage)
+    assert (got_first.attempt, got_first.usage) == (1, None)
+
+
+OLD_EXECUTIONS_TABLE = """
+CREATE TABLE agent_executions (
+    execution_id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    iteration_id INTEGER REFERENCES iterations(iteration_id), agent_role TEXT NOT NULL, execution_status TEXT NOT NULL,
+    exit_code INTEGER, started_at TEXT NOT NULL, completed_at TEXT, output_reference TEXT,
+    tier TEXT, model TEXT, effort TEXT, routing_reason TEXT, cost_usd REAL
+);
+"""
+
+
+def test_a_database_from_before_token_tracking_is_upgraded_without_losing_rows(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(OLD_EXECUTIONS_TABLE)
+    old.execute("INSERT INTO agent_executions (task_id, agent_role, execution_status, started_at, cost_usd) "
+                "VALUES ('t1', 'planner', 'succeeded', '2026-01-01T00:00:00+00:00', 0.5)")  # fmt: skip
+    old.commit()
+    old.close()
+    store = Store(path)  # opening runs the migration
+    store.create_task(make_task())
+    [row] = store.list_executions("t1")
+    assert (row.cost_usd, row.usage, row.attempt) == (0.5, None, 1)  # an old row reads as "first attempt, no token data"
+    store.update_execution(row.execution_id, usage=Usage(models={"m": ModelTokens(input=7)}))
+    assert store.list_executions("t1")[0].usage.models["m"].input == 7
+    store.close()
+    Store(path).close()  # running the migration again is harmless
 
 
 def test_duplicate_iteration_number_is_rejected(store: Store):

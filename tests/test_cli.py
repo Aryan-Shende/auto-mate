@@ -16,6 +16,7 @@ from auto_mate import cli
 from auto_mate.errors import FailureClass
 from auto_mate.executors.base import Executor
 from auto_mate.home import Home
+from auto_mate.models import ModelTokens, Usage
 from auto_mate.smoke import EXPECTED
 
 runner = CliRunner()
@@ -315,3 +316,60 @@ def test_smoke_test_command_reports_success_and_failure(env):
     env.use(failure(FailureClass.AGENT_EXECUTION, "no network"))
     bad = env.invoke("smoke-test")
     assert bad.exit_code == 1 and "no network" in bad.output
+
+
+def test_smoke_test_prints_what_a_near_empty_call_costs_in_tokens(env):
+    env.use(result(EXPECTED, usage=Usage(models={"m": ModelTokens(input=625, output=307, cache_read=7169, cache_write=7357)})))
+    assert "tokens: input 625, output 307, cache read 7169, cache write 7357" in ok(env.invoke("smoke-test"))
+
+
+# ------------------------------------------------------------- token accounting
+
+
+def usage_for(n: int) -> Usage:
+    return Usage(models={"fake-model": ModelTokens(input=n, output=2 * n, cache_read=3 * n, cache_write=4 * n, cost_usd=0.01)})
+
+
+def with_usage(step, usage: Usage):
+    return lambda request: step(request).model_copy(update={"usage": usage})
+
+
+def script_with_tokens(env) -> None:
+    """planner 1000, implementer 2000, verifier 3000 (output twice, cache read three times, cache write four times that)."""
+    env.use(plan_step().model_copy(update={"usage": usage_for(1000)}), with_usage(implement(), usage_for(2000)),
+            review().model_copy(update={"usage": usage_for(3000)}))  # fmt: skip
+
+
+def test_stats_reports_tokens_per_role_and_model_and_what_one_approved_task_costs(env, git_repo):
+    assert "No tasks yet." in ok(env.invoke("stats", "--repo", str(git_repo)))
+    script_with_tokens(env)
+    first = env.reach_approval()
+    out = plain(ok(env.invoke("stats", "--repo", str(git_repo))))
+    assert "1 task(s) (0 approved, 0 failed, 1 other); 3 model call(s), 0 repair(s)" in out
+    assert re.search(r"planner\s+1\s+0\s+1000\s+2000\s+3000\s+4000\s+0\.010", out)
+    assert re.search(r"total\s+3\s+0\s+6000\s+12\.0K\s+18\.0K\s+24\.0K\s+0\.030", out)
+    assert re.search(r"fake-model\s+6000\s+12\.0K\s+18\.0K\s+24\.0K\s+0\.030", out)
+    assert "No task has been approved yet" in out and "reported no tokens" not in out
+
+    ok(env.invoke("approve", first, "--repo", str(git_repo), "--yes"))
+    script_with_tokens(env)
+    second = env.reach_approval()
+    ok(env.invoke("approve", second, "--repo", str(git_repo), "--yes"))
+    out = plain(ok(env.invoke("stats", "--repo", str(git_repo))))
+    assert "2 task(s) (2 approved, 0 failed, 0 other); 6 model call(s)" in out
+    assert re.search(r"total\s+6\s+0\s+12\.0K\s+24\.0K\s+36\.0K\s+48\.0K\s+0\.060", out)
+    per_task = out.split("divided by the 2 approved")[1]  # half of the totals
+    assert re.search(r"6000\s+12\.0K\s+18\.0K\s+24\.0K\s+0\.030", per_task)
+    assert "all projects: 2 task(s)" in ok(env.invoke("stats", "--all-projects"))
+    assert "1 task(s) (1 approved, 0 failed, 0 other); 3 model call(s)" in plain(ok(env.invoke("stats", "--repo", str(git_repo), "--limit", "1")))
+    show = plain(ok(env.invoke("task", "show", second, "--repo", str(git_repo))))
+    assert "cache r/w" in show and "1000" in show and "3000/4000" in show
+
+
+def test_a_repaired_reply_is_labelled_in_task_show_and_counted_in_stats(env, git_repo):
+    env.use(result({"summary": "no plan"}), plan_step())  # malformed first reply: one repair attempt, then the investigation
+    env.last = ok(env.run())
+    tid = env.task_id()
+    assert "planner (repair)" in ok(env.invoke("task", "show", tid, "--repo", str(git_repo)))
+    out = plain(ok(env.invoke("stats", "--repo", str(git_repo))))
+    assert "2 model call(s), 1 repair(s)" in out and "2 of 2 call(s) reported no tokens" in out

@@ -183,3 +183,19 @@ Not verified: a revise round with feedback against the real model, a deliberatel
 by fake-model tests only), and runs on a large repository. Known limitation:
 configured check commands run agent-written code as the user and could in principle invoke `auto-mate approve` for
 another task; it is documented, not mitigated.
+
+## Feature: token accounting (branch `feat/token-telemetry`)
+
+Why: the platform recorded only a client-side cost estimate, so nothing could be said about tokens, and a call that timed out
+left no trace of what it spent. Any claim about cost per task (or about matching a heavier multi-agent setup with fewer
+tokens) needs the measurement first.
+
+- Each invocation now stores per-model tokens, turns, API time and the attempt number (`auto-mate task show`), and
+  `auto-mate stats` aggregates them per role, per model and per approved task.
+- Verified live against Claude Code 2.1.220 (two capped Haiku calls, about three cents in total): per-model `modelUsage` adds up to
+  `total_cost_usd` exactly, the top-level `usage` block undercounts, and the adapter parses a real payload.
+- Mutation-checked: 16 deliberate breakages of the parser, persistence, migration, aggregation and display were each caught.
+
+Not verified: a full real task with the new columns (only fake-engine runs and two single calls), usage from a timed-out call
+(the CLI is killed before it can report, so those calls stay unknown by design), and other providers' payloads (Bedrock, Vertex).
+

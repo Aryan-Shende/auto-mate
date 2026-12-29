@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS agent_executions (
     started_at TEXT NOT NULL,
     completed_at TEXT,
     output_reference TEXT,
-    tier TEXT, model TEXT, effort TEXT, routing_reason TEXT, cost_usd REAL
+    tier TEXT, model TEXT, effort TEXT, routing_reason TEXT, cost_usd REAL,
+    usage TEXT, attempt INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS verification_results (
     verification_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,7 +93,10 @@ CREATE TABLE IF NOT EXISTS transitions (
 
 _JSON_TASK_FIELDS = ("acceptance_criteria", "final_result")
 # Columns added after the first release: new databases get them from SCHEMA, older ones by _migrate (additive only).
-_ADDED_TASK_COLUMNS = {"ticket_id": "TEXT", "plan_version": "INTEGER", "plan_hash": "TEXT", "plan_approved_at": "TEXT"}
+_ADDED_COLUMNS = {
+    "tasks": {"ticket_id": "TEXT", "plan_version": "INTEGER", "plan_hash": "TEXT", "plan_approved_at": "TEXT"},
+    "agent_executions": {"usage": "TEXT", "attempt": "INTEGER NOT NULL DEFAULT 1"},
+}
 M = TypeVar("M", bound=BaseModel)
 
 
@@ -134,10 +138,11 @@ class Store:
 
     def _migrate(self) -> None:
         """Databases created before a column existed get it added (additive only; never drops or rewrites data)."""
-        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(tasks)")}
-        for name, sql_type in _ADDED_TASK_COLUMNS.items():
-            if name not in columns:
-                self._db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {sql_type}")
+        for table, added in _ADDED_COLUMNS.items():
+            columns = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+            for name, sql_type in added.items():
+                if name not in columns:
+                    self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
 
     def close(self) -> None:
         self._db.close()
@@ -261,7 +266,7 @@ class Store:
         if role is not None:
             sql += " AND agent_role = ?"
             params.append(role.value)
-        return [_decode(AgentExecution, r) for r in self._db.execute(sql + " ORDER BY execution_id", params)]
+        return [_decode(AgentExecution, r, ("usage",)) for r in self._db.execute(sql + " ORDER BY execution_id", params)]
 
     def interrupt_running_executions(self, task_id: str) -> int:
         """Mark executions still RUNNING as INTERRUPTED (their process is gone). Returns how many."""

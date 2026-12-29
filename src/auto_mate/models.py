@@ -163,6 +163,30 @@ class Iteration(Model):
     completed_at: datetime | None = None
 
 
+class ModelTokens(Model):
+    """Tokens one model used, as the engine reported them."""
+
+    input: int = 0
+    output: int = 0
+    cache_read: int = 0
+    cache_write: int = 0
+    cost_usd: float | None = None
+
+
+class Usage(Model):
+    """What one invocation consumed, per model: the engine may call more than the model it was asked for."""
+
+    models: dict[str, ModelTokens]
+    turns: int | None = None
+    api_ms: int | None = None
+
+    def total(self) -> ModelTokens:
+        return ModelTokens(
+            input=sum(m.input for m in self.models.values()), output=sum(m.output for m in self.models.values()),
+            cache_read=sum(m.cache_read for m in self.models.values()), cache_write=sum(m.cache_write for m in self.models.values()),
+        )  # fmt: skip
+
+
 class AgentExecution(Model):
     execution_id: int | None = None
     task_id: str
@@ -178,6 +202,8 @@ class AgentExecution(Model):
     effort: str | None = None
     routing_reason: str | None = None
     cost_usd: float | None = None
+    usage: Usage | None = None  # None: the call reported none (timed out, interrupted, failed first) or predates token tracking
+    attempt: int = 1  # 2 = the one re-ask after a malformed or unverifiable reply
 
 
 class VerificationResult(Model):

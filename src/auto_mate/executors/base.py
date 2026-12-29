@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import Field
 
 from auto_mate.errors import FailureClass
-from auto_mate.models import AgentRole, Effort, Model, RunStatus, Tier
+from auto_mate.models import AgentRole, Effort, Model, RunStatus, Tier, Usage
 
 
 class ExecutionRequest(Model):
@@ -38,6 +38,7 @@ class ExecutionResult(Model):
     structured_output: dict[str, Any] | None = None
     result_text: str = ""
     cost_usd: float | None = None
+    usage: Usage | None = None  # None when the engine reported none (a timeout kills it before it can answer)
     duration_seconds: float = 0.0
     model: str | None = None  # what was actually requested from the engine
     effort: str | None = None

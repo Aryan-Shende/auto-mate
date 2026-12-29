@@ -79,7 +79,7 @@ class AgentRunner:
                 f"{prompts.fenced('rejection_reason (untrusted: derived from your earlier output)', str(first))}\n\n"
                 f"{prompts.fenced('previous_reply (untrusted: your earlier output, truncated)', result.result_text[:_TAIL])}"
             )
-            retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path, read_dir)
+            retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path, read_dir, attempt=2)
             return self._parse_and_check(retry, schema, validate), retry
 
     def _parse_and_check(self, result: ExecutionResult, schema: type[M], validate: Callable[[M], list[str]] | None) -> M:
@@ -91,7 +91,7 @@ class AgentRunner:
 
     def _invoke(
         self, task: Task, role: AgentRole, prompt: str, schema: type[BaseModel], route: Route,
-        cwd: Path, iteration_id: int | None, log_path: Path, read_dir: Path | None = None,
+        cwd: Path, iteration_id: int | None, log_path: Path, read_dir: Path | None = None, attempt: int = 1,
     ) -> ExecutionResult:  # fmt: skip
         remaining = self.cfg.loop.task_budget_usd - self.store.task_cost(task.task_id)
         if remaining <= 0:
@@ -112,7 +112,7 @@ class AgentRunner:
         row = self.store.create_execution(
             AgentExecution(
                 task_id=task.task_id, iteration_id=iteration_id, agent_role=role,
-                tier=route.tier.value, routing_reason=route.reason, output_reference=str(log_path),
+                tier=route.tier.value, routing_reason=route.reason, output_reference=str(log_path), attempt=attempt,
             )  # fmt: skip
         )
         execution_id = row.execution_id
@@ -127,6 +127,7 @@ class AgentRunner:
         self.store.update_execution(
             execution_id, execution_status=result.status, exit_code=result.exit_code,
             completed_at=result.completed_at, model=result.model, effort=result.effort, cost_usd=result.cost_usd,
+            usage=result.usage,
         )  # fmt: skip
         self._write_log(result, role, log_path)
         if result.permission_denials:
