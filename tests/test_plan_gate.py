@@ -204,6 +204,14 @@ def test_a_cited_file_that_is_too_large_is_reported_not_silently_trusted(git_rep
     assert "larger than" in problem and "cannot be verified" in problem
 
 
+def test_an_empty_file_cannot_carry_a_quote_and_is_not_mistaken_for_a_huge_one(git_repo):
+    """A live run cited an empty pkg/__init__.py and was told it was 'larger than 1000000 bytes': a wrong reason, and a whole repair call."""
+    base = git.head_sha(git_repo)
+    assert (git_repo / "pkg" / "__init__.py").read_text() == ""
+    [problem] = verify_evidence(report_with(current_behavior=[evidence(path="pkg/__init__.py", lines="1", quote="anything")]), git_repo, base)
+    assert "is empty" in problem and "nothing to quote" in problem and "larger than" not in problem
+
+
 def test_problem_lists_are_capped(repo_at):
     repo, base = repo_at
     problems = verify_evidence(report_with(current_behavior=[evidence(quote=f"missing quote {i}") for i in range(30)]), repo, base)

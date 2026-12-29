@@ -42,8 +42,9 @@ def count_citations(report: InvestigationReport) -> int:
     return sum(1 for _ in _evidence(report))
 
 
-def _blob(repo: Path, base_sha: str, path: str) -> str | None:
-    """The file's text at ``base_sha``; None if the path is not a regular blob there."""
+def _blob(repo: Path, base_sha: str, path: str) -> tuple[int, str] | None:
+    """``(size, text)`` of the file at ``base_sha``; None if the path is not a regular blob there. The text is left empty
+    for a file too large to verify, so the size is what tells that apart from a file that really is empty."""
     spec = f"{base_sha}:{path}"
     if git.git(["cat-file", "-t", spec], repo, check=False).strip() != "blob":
         return None
@@ -51,8 +52,8 @@ def _blob(repo: Path, base_sha: str, path: str) -> str | None:
     if not size.isdigit():
         return None
     if int(size) > MAX_BLOB_BYTES:
-        return ""  # too large to verify: reported by the caller, never silently trusted
-    return git.git(["show", spec], repo, check=False)
+        return int(size), ""  # too large to verify: reported by the caller, never silently trusted
+    return int(size), git.git(["show", spec], repo, check=False)
 
 
 def verify_image_notes(report: InvestigationReport, files: list[str]) -> list[str]:
@@ -67,22 +68,26 @@ def verify_image_notes(report: InvestigationReport, files: list[str]) -> list[st
 def verify_evidence(report: InvestigationReport, repo: Path, base_sha: str) -> list[str]:
     """Every problem found, most useful first; empty means every citation checks out."""
     problems: list[str] = []
-    cache: dict[str, str | None] = {}
+    cache: dict[str, tuple[int, str] | None] = {}
     spent = 0
     short = base_sha[:7]
     for label, ev in _evidence(report):
         if ev.path not in cache:
-            cache[ev.path] = _blob(repo, base_sha, ev.path)
-            spent += len(cache[ev.path] or "")
-        text = cache[ev.path]
+            cache[ev.path] = loaded = _blob(repo, base_sha, ev.path)
+            spent += len(loaded[1]) if loaded else 0
+        blob = cache[ev.path]
         if spent > MAX_TOTAL_BYTES:
             problems.append("the report cites too much code to verify; cite fewer, more specific places")
             break
-        if text is None:
+        if blob is None:
             problems.append(f"{label}: '{ev.path}' is not a file at {short} (cite files that exist in the repository)")
             continue
-        if text == "":
+        size, text = blob
+        if size > MAX_BLOB_BYTES:
             problems.append(f"{label}: '{ev.path}' is larger than {MAX_BLOB_BYTES} bytes and cannot be verified; cite a smaller file")
+            continue
+        if size == 0:  # an empty __init__.py is common, and it was once reported as "too large", which cost a whole repair call
+            problems.append(f"{label}: '{ev.path}' is empty, so there is nothing to quote; cite a file that has content")
             continue
         lines = text.splitlines()
         start, _, end = ev.lines.partition("-")
