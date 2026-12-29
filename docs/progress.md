@@ -223,3 +223,16 @@ from `claude -p`, and `--effort ultracode` headless is unprobed.
   `approvals` table, shown by `task show` and in the final report. Checked: an older release still reads a database that has
   approval rows. Not mitigated, only made visible: anything running as the user can call the CLI.
 
+## Performance: how each role returns its result (branch `fix/planner-output-delivery`, stacked on `feat/approver-record`)
+
+- **Where the planner's time and money went.** A streamed probe of one real planner call showed that its first reply was
+  rejected by the CLI in every baseline run, because the prompt said "reply with a JSON object" and the model handed the tool the whole
+  report as a string; each rejection regenerated a full 2-3K-token reply. Changing the wording of the three role prompts (and the repair
+  prompt) removed it: planner probes went from 5 of 5 with a failed attempt to 0 of 5, at about $0.12 and 32 s instead of $0.20 and 56 s,
+  with equivalent reports. One end-to-end loop run on the same task: planner 7.5K to 3.6K output tokens (62 s to 34 s), loop 115 s to
+  78 s, still resolved. One run per side, so a confirmation of the mechanism and not a precise figure; the verifier did not change
+  (it never had the problem) and the implementer's difference is probably noise. Probes cost about $2.5 in total.
+- Measured and not adopted, so nobody re-tries them blind: dropping the schema text from the prompt (1 of 3 probes failed once),
+  `--exclude-dynamic-system-prompt-sections` (about 700 tokens), and a shared tool list across roles (planner and verifier already
+  match, and the implementer is on another model).
+

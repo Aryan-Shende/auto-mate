@@ -57,6 +57,6 @@ ${allowed_commands}
 Every other command is denied. If you could not run a check, say so under `unresolved`; never claim it passed.
 
 ## Output
-When finished, reply with ONLY a JSON object matching this schema (no prose, no code fences):
+When finished, return the report by calling the StructuredOutput tool once, with the report's fields as its top-level arguments. Do not wrap them in another key and do not pass the report as a string. If you have no such tool, reply with ONLY a JSON object matching this schema (no prose, no code fences):
 
 ${schema}

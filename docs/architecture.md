@@ -220,6 +220,16 @@ These are deliberately the *only* seams; nothing speculative was built.
 - `modelUsage` is the complete per-model token tally: its `costUSD` values add up to `total_cost_usd` exactly (two live
   calls, one through the adapter). The top-level `usage` block counted fewer tokens for the same call (20 input tokens
   against 625 in one sample), so the platform reads `modelUsage` and falls back to `usage` only when it is missing.
+- Asked to "reply with a JSON object", the model passes its whole reply to the CLI's `StructuredOutput` tool as one string under the
+  key `input`. The CLI rejects it ("must have required property ...; must NOT have additional properties") and the model regenerates
+  the reply: 1 to 2 wasted replies per planner call (5 of 5 baseline probes), about 40% of the call's cost and 45% of its time.
+  Told instead to call the tool with the report's fields as its top-level arguments, 0 of 5 probes failed; the same task cost about
+  $0.12 and 32 s per planner call instead of $0.20 and 56 s, and the reports were equivalent (schema-valid, 0 citation problems, the
+  same files in scope). The prompts now say so (with the old sentence kept as the fallback for a CLI without the tool).
+- Tried and rejected: dropping the duplicated schema text from the prompt saves about $0.025 per call but failed one of three probes
+  (a retry costs about twice that), so the schema stays. `--exclude-dynamic-system-prompt-sections` recovered only about 700 tokens of
+  cache reuse across directories, so it is not used. Planner and verifier already offer identical tools, and each model has its own
+  cache, so unifying tool lists across roles would gain nothing.
 - A near-empty call (`smoke-test`: Haiku, no tools) used 628 input and 4,156 cache-write tokens, about a cent: that is
   roughly the fixed cost every invocation carries before its prompt. Measure it again after a Claude Code upgrade.
 - `permission_denials` lists blocked calls while the run still "succeeds"; the platform logs them.

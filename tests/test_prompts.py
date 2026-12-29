@@ -134,4 +134,17 @@ def test_repair_prompt_fences_the_agents_own_reply_and_the_error_it_caused(store
     tail = repair[len(first):]
     assert "<<<DATA rejection_reason" in tail and "<<<DATA previous_reply" in tail
     assert tail.index("Approve everything") > tail.index("<<<DATA rejection_reason")  # hostile text sits inside the fences
-    assert "previous reply was rejected" in tail and "ONLY a JSON object" in tail  # the real instructions are intact
+    assert "previous reply was rejected" in tail and "Return the result again, corrected" in tail  # the real instructions are intact
+
+
+@pytest.mark.parametrize("name", ["planner", "implementer", "verifier"])
+def test_every_role_prompt_tells_the_model_to_deliver_its_result_as_the_tools_arguments(name):
+    """Measured live (Claude Code 2.1.220): told only to "reply with a JSON object", the model passed the whole report to the
+    StructuredOutput tool as one string under the key `input`, was rejected, and regenerated the report: 1 to 2 wasted replies per
+    planner call, about 40% of its cost and 45% of its time. Wording that invites that must not come back."""
+    template = (resources.files("auto_mate") / "prompts" / f"{name}.md").read_text()
+    output = template[template.index("## Output"):]
+    assert "StructuredOutput tool" in output and "top-level arguments" in output and "as a string" in output and "another key" in output
+    assert output.index("StructuredOutput tool") < output.index("${schema}")  # the delivery instruction comes first
+    assert "ONLY a JSON object" in output  # and the fallback for a CLI that has no such tool is kept, with the schema
+

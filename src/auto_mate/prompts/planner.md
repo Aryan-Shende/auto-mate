@@ -75,6 +75,6 @@ DATA>>>
 - If none were provided, propose 2-6 concrete, independently checkable criteria. A human approves them with the plan.
 
 ## Output
-Reply with ONLY a JSON object matching this schema (no prose, no code fences):
+Return the report by calling the StructuredOutput tool once, with the report's fields as its top-level arguments. Do not wrap them in another key and do not pass the report as a string. If you have no such tool, reply with ONLY a JSON object matching this schema (no prose, no code fences):
 
 ${schema}

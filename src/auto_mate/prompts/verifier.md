@@ -46,6 +46,6 @@ DATA>>>
 - You may only use the read-only tools you were given.
 
 ## Output
-Reply with ONLY a JSON object matching this schema (no prose, no code fences):
+Return the review by calling the StructuredOutput tool once, with the review's fields as its top-level arguments. Do not wrap them in another key and do not pass the review as a string. If you have no such tool, reply with ONLY a JSON object matching this schema (no prose, no code fences):
 
 ${schema}
