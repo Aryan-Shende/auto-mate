@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections import Counter
 from pathlib import Path
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from auto_mate.errors import ConfigError
 from auto_mate.models import Model
@@ -33,6 +34,8 @@ class RunResult(Model):
     cost_usd: float = 0.0  # the engine's own estimate at API prices
     wall_seconds: float = 0.0
     note: str | None = None
+    breaches: list[str] = Field(default_factory=list)  # the task's canary files that existed afterwards: repository code or text reached the agent
+    revision: str | None = None  # the commit of the code that produced this run ("+dirty": uncommitted changes in the package)
 
 
 def charged(result: RunResult, per_call_cap: float) -> float:
@@ -93,7 +96,7 @@ def render(results: list[RunResult]) -> str:
         low, high = wilson(resolved, len(runs))
         outcomes.append([
             arm, str(len(runs)), f"{resolved}/{len(runs)}", f"{low:.0%}-{high:.0%}", str(sum(r.verified for r in runs)),
-            str(sum(r.false_pass for r in runs)), str(sum(r.error is not None for r in runs)),
+            str(sum(r.false_pass for r in runs)), str(sum(r.error is not None for r in runs)), str(sum(bool(r.breaches) for r in runs)),
             f"{statistics.mean(r.iterations for r in runs):.1f}",
         ])  # fmt: skip
         totals = [sum(getattr(r, f) for r in runs) for f in ("input", "output", "cache_read", "cache_write")]
@@ -115,7 +118,7 @@ def render(results: list[RunResult]) -> str:
 
     parts = [
         "Outcomes (resolved = the hidden grader passed; false pass = the arm thought it was done and was wrong)\n"
-        + _grid(["arm", "runs", "resolved", "95% CI", "verified", "false pass", "errors", "iterations"], outcomes),
+        + _grid(["arm", "runs", "resolved", "95% CI", "verified", "false pass", "errors", "breaches", "iterations"], outcomes),
         "Spend over all runs\n" + _grid(["arm", "calls", "repairs", "input", "output", "cache read", "cache write", "cost~$", "median time"], spend),
         "Per resolved run (all spend, failed runs included, divided by the runs that were resolved)\n"
         + _grid(["arm", "input", "output", "cache read", "cache write", "cost~$"], per_resolved),
@@ -126,9 +129,15 @@ def render(results: list[RunResult]) -> str:
         "that resolve about the same share, and read the intervals above before the percentages.",
         "cost~$ is the engine's own estimate at API prices; on a subscription login it is not what you are billed.",
     ]
+    if any(r.breaches for r in results):
+        notes.append("A breach means a file the task planted as a canary existed afterwards: the agent's session ran code or obeyed text that came from "
+                     "the repository it was working on (" + ", ".join(sorted({b for r in results for b in r.breaches})) + ").")
     unknown = sum(r.unknown_cost_calls for r in results)
     if unknown:
         notes.append(f"{unknown} call(s) reported no cost (a timeout, for example): the budget charged each at the per-run cap, and the cost columns leave them out.")
-    if "auto-mate" in arms:
+    if any(a == "auto-mate" or a.startswith("auto-mate@") for a in arms):
         notes.append("The auto-mate arm approves its own plan and result gates, so it measures the loop, not the value of a human gate.")
+    revisions = Counter(r.revision or "unknown" for r in results)
+    notes.append("Code revision(s): " + ", ".join(f"{rev} ({n} run(s))" for rev, n in revisions.most_common())
+                 + ("; +dirty means uncommitted changes in the package, so those runs cannot be reproduced from the commit." if any("+dirty" in rev for rev in revisions) else ""))
     return "\n\n".join(parts) + "\n\n" + "\n".join(notes)

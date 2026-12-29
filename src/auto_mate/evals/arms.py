@@ -5,23 +5,26 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from auto_mate import prompts
-from auto_mate.config import Config, build_config
+from auto_mate.config import Config, build_config, default_config_yaml, merge_layers
 from auto_mate.errors import ConfigError
 from auto_mate.evals.corpus import CorpusTask
+from auto_mate.evals.normal import NormalSessionExecutor
 from auto_mate.executors.base import ExecutionRequest, ExecutionResult, Executor
 from auto_mate.home import Home
 from auto_mate.models import AgentExecution, AgentRole, Approver, RunStatus, TaskStatus, Tier
 from auto_mate.orchestrator import Orchestrator
-from auto_mate.permissions import tools_for
+from auto_mate.permissions import ToolPolicy, tools_for
 from auto_mate.redact import redact
 from auto_mate.session import open_session
 from auto_mate.verification import run_checks
 
-ARMS = ("single-shot", "retry", "auto-mate")
+DEFAULT_ARMS = ("single-shot", "retry", "auto-mate")
+ARMS = (*DEFAULT_ARMS, "normal")  # "normal" runs the repository's own hooks and CLAUDE.md, so it is never a default
 MAX_SCOPE_EXTENSIONS = 3  # how often the autopilot widens the approved scope before it stops
 
 ExecutorFactory = Callable[[Config], Executor]
@@ -35,6 +38,8 @@ class Settings:
     attempts: int = 3  # the retry arm
     max_iterations: int = 5  # the auto-mate arm
     call_timeout_seconds: int = 900
+    loop_config: dict[str, Any] = field(default_factory=dict)  # overrides for the loop's platform config; the budget caps always win
+    label: str | None = None  # names a variant of the loop arm in the results (the config it ran with)
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,7 @@ class Context:
     make_executor: ExecutorFactory
     settings: Settings
     calls: list[AgentExecution] = field(default_factory=list)  # filled as the arm goes, so a crash keeps what was spent
+    make_normal_executor: ExecutorFactory | None = None  # for the "normal" arm only
 
 
 @dataclass
@@ -103,12 +109,18 @@ def _checks(task: CorpusTask) -> dict[str, object]:
     return {"timeout_seconds": task.spec.timeout_seconds, "checks": [c.model_dump(mode="json") for c in task.spec.checks]}
 
 
-def _attempts(ctx: Context, limit: int) -> Attempt:
+def _normal_executor(cfg: Config) -> Executor:
+    return NormalSessionExecutor(cfg.claude, cfg.routing)
+
+
+def _attempts(ctx: Context, limit: int, *, normal: bool = False) -> Attempt:
     """One call, or up to ``limit`` stateless calls where each later one is told how the checks failed: the cheapest loop."""
     task, settings = ctx.task, ctx.settings
     cfg = build_config({"verification": _checks(task), "claude": {"timeout_seconds": settings.call_timeout_seconds, "max_budget_usd": settings.max_run_usd}})
-    executor = ctx.make_executor(cfg)
+    executor = (ctx.make_normal_executor or _normal_executor)(cfg) if normal else ctx.make_executor(cfg)
     policy = tools_for(AgentRole.IMPLEMENTER, cfg)  # exactly the permissions the loop's own implementer gets
+    if normal:  # a developer's session: the usual tools, and only the verification commands pre-approved
+        policy = ToolPolicy(offered=[], allow=["Read", "Edit", "Write", "Grep", "Glob", *(r for r in policy.allow if r.startswith("Bash("))], deny=[])
     failure: str | None = None
     note: str | None = None
     denials: list[str] = []
@@ -147,11 +159,14 @@ def _auto_mate(ctx: Context) -> Attempt:
     task, settings = ctx.task, ctx.settings
     home = Home(ctx.scratch / "home")
     home.init()
-    home.config_path.write_text(yaml.safe_dump({
+    caps = {
         "loop": {"task_budget_usd": settings.max_run_usd, "max_iterations": settings.max_iterations},
         "claude": {"max_budget_usd": settings.max_run_usd, "timeout_seconds": settings.call_timeout_seconds},
         "logging": {"level": "ERROR"},  # one line for a loop that stopped, not the whole timeline of every run
-    }))  # fmt: skip
+    }
+    # The shipped defaults come first so that a partial override (one tier's effort, say) is a valid config, and the caps come
+    # last so that no override can raise what a run may spend.
+    home.config_path.write_text(yaml.safe_dump(merge_layers(yaml.safe_load(default_config_yaml()), settings.loop_config, caps)))
     project = home.project(ctx.workdir)
     project.ensure()
     project.config_path.write_text(yaml.safe_dump({"verification": _checks(task)}))
@@ -181,6 +196,8 @@ def run_arm(name: str, ctx: Context) -> Attempt:
         return _attempts(ctx, 1)
     if name == "retry":
         return _attempts(ctx, ctx.settings.attempts)
+    if name == "normal":
+        return _attempts(ctx, 1, normal=True)
     if name == "auto-mate":
         return _auto_mate(ctx)
     raise ConfigError(f"unknown arm {name!r}; choose from {', '.join(ARMS)}")

@@ -209,6 +209,10 @@ never runs in the test suite and never starts without a spending cap and a confi
 
 ## Safety model
 
+Measured, not only claimed (one deterministic scenario, see [evals/README.md](evals/README.md)): a repository that commits a
+`SessionStart` hook gets that command run by a normal `claude -p` session, and not by Auto-Mate's agents, which load no settings
+source. The planted CLAUDE.md instruction was not followed in that run, so it counts as nothing either way.
+
 - Never touches your checkout or branch: work happens in a **git worktree** on branch `auto-mate/<task-id>`
   created from your committed `HEAD`. A dirty checkout, a non-git path, or a repo with no commits is refused.
 - Never pushes, merges or deploys. A commit happens only if you say yes at `approve`, and only on the task
@@ -273,7 +277,7 @@ never runs in the test suite and never starts without a spending cap and a confi
 ## Development
 
 ```bash
-uv run pytest            # ~540 tests, no Claude subscription or external network needed
+uv run pytest            # ~600 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint (rule set configured in pyproject.toml)
 auto-mate smoke-test   # optional, uses a little real quota

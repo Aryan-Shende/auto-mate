@@ -307,10 +307,16 @@ def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def build_config(*layers: dict[str, Any]) -> Config:
+def merge_layers(*layers: dict[str, Any]) -> dict[str, Any]:
+    """Later layers win; nested mappings merge key by key."""
     merged: dict[str, Any] = {}
     for layer in layers:
         merged = _merge(merged, layer)
+    return merged
+
+
+def build_config(*layers: dict[str, Any]) -> Config:
+    merged = merge_layers(*layers)
     try:
         return Config.model_validate(merged)
     except ValidationError as exc:
