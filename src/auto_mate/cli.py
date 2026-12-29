@@ -27,7 +27,7 @@ from auto_mate.session import Session, open_session
 from auto_mate.smoke import run_smoke
 from auto_mate.plane import PlaneClient, publish
 from auto_mate.skills import install_skill
-from auto_mate.stats import Tally, summarize
+from auto_mate.stats import Tally, clock, compact, summarize
 from auto_mate.store import Store
 from auto_mate.textsafe import strip_control
 from auto_mate.tickets import TicketDraft, TicketStore, parse_draft, ticket_status
@@ -153,24 +153,11 @@ def _kb(size: int) -> str:
     return f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} B"
 
 
-def _tok(n: float) -> str:
-    """Compact token count: exact below 10,000, then 12.3K or 1.23M."""
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.2f}M"
-    return f"{n / 1000:.1f}K" if n >= 10_000 else f"{n:.0f}"
-
-
-def _clock(seconds: float) -> str:
-    minutes, secs = divmod(round(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"
-
-
 def _usage_cells(e: AgentExecution) -> list[str]:
     if e.usage is None:
         return ["-", "-", "-"]
     t = e.usage.total()
-    return [_tok(t.input), _tok(t.output), f"{_tok(t.cache_read)}/{_tok(t.cache_write)}"]
+    return [compact(t.input), compact(t.output), f"{compact(t.cache_read)}/{compact(t.cache_write)}"]
 
 
 def _when(dt: Any) -> str:
@@ -398,7 +385,7 @@ def _load_stats(store: Store, limit: int | None) -> tuple[list[Task], list[Agent
 
 
 def _token_cells(t: Tally, per: int = 1) -> list[str]:
-    return [_tok(t.input / per), _tok(t.output / per), _tok(t.cache_read / per), _tok(t.cache_write / per), f"{t.cost_usd / per:.3f}"]
+    return [compact(t.input / per), compact(t.output / per), compact(t.cache_read / per), compact(t.cache_write / per), f"{t.cost_usd / per:.3f}"]
 
 
 @app.command()
@@ -436,8 +423,8 @@ def stats(
                f"{s.total.calls} model call(s), {s.total.repairs} repair(s)")  # fmt: skip
     if not s.total.calls:
         return
-    rows = [[r.value, str(t.calls), str(t.repairs), *_token_cells(t), _clock(t.seconds)] for r in AgentRole if (t := s.by_role.get(r.value))]
-    rows.append(["total", str(s.total.calls), str(s.total.repairs), *_token_cells(s.total), _clock(s.total.seconds)])
+    rows = [[r.value, str(t.calls), str(t.repairs), *_token_cells(t), clock(t.seconds)] for r in AgentRole if (t := s.by_role.get(r.value))]
+    rows.append(["total", str(s.total.calls), str(s.total.repairs), *_token_cells(s.total), clock(s.total.seconds)])
     typer.echo("\n" + _table(["role", "calls", "repairs", "input", "output", "cache read", "cache write", "cost~$", "time"], rows))
     if s.by_model:
         typer.echo("\n" + _table(["model", "input", "output", "cache read", "cache write", "cost~$"], [[_safe(name), *_token_cells(t)] for name, t in sorted(s.by_model.items())]))
@@ -550,7 +537,7 @@ def smoke_test(ctx: typer.Context) -> None:
     typer.echo(f"  model={result.model} effort={result.effort} cost~${result.cost_usd or 0:.4f} time={result.duration_seconds:.1f}s")
     if result.usage:
         t = result.usage.total()
-        typer.echo(f"  tokens: input {_tok(t.input)}, output {_tok(t.output)}, cache read {_tok(t.cache_read)}, cache write {_tok(t.cache_write)}"
+        typer.echo(f"  tokens: input {compact(t.input)}, output {compact(t.output)}, cache read {compact(t.cache_read)}, cache write {compact(t.cache_write)}"
                    " (for a near-empty call this is roughly the fixed cost of every invocation)")  # fmt: skip
 
 

@@ -1,0 +1,15 @@
+id: bug-page-bounds
+kind: bug
+description: >-
+  paginate(items, page, per_page) silently returns wrong data when it is given a page or a page size below 1:
+  paginate([1, 2, 3, 4, 5], -1, 2) returns [2, 3], and a negative per_page returns a slice taken from the wrong end.
+  It should raise ValueError whenever page or per_page is less than 1. Valid calls, including a page past the end
+  (which returns an empty list), must behave exactly as they do today.
+acceptance_criteria:
+  - paginate raises ValueError when page is less than 1
+  - paginate raises ValueError when per_page is less than 1
+  - valid calls behave exactly as before, and a page past the end still returns an empty list
+checks:
+  - name: tests
+    kind: test
+    command: ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider"]

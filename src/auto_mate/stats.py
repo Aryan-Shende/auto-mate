@@ -63,3 +63,16 @@ def summarize(tasks: Iterable[Task], executions: Iterable[AgentExecution]) -> St
                 tally.add_tokens(m)
                 tally.cost_usd += m.cost_usd or 0.0
     return s
+
+
+def compact(n: float) -> str:
+    """A token count for people: exact below 10,000, then 12.3K or 1.23M."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    return f"{n / 1000:.1f}K" if n >= 10_000 else f"{n:.0f}"
+
+
+def clock(seconds: float) -> str:
+    minutes, secs = divmod(round(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"

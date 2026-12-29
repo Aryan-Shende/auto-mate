@@ -1,0 +1,14 @@
+id: bug-shared-defaults
+kind: bug
+description: >-
+  make_settings is supposed to return a fresh dict on every call, but calls leak into each other: after
+  make_settings({"retries": 5}), a later make_settings() reports retries 5, and appending to the "tags" list of one result
+  shows up in every result created afterwards. Every call must return an independent settings dict built from the
+  defaults, and DEFAULTS itself must never change.
+acceptance_criteria:
+  - the overrides given to one call never affect a later call
+  - changing a returned dict, including its tags list, never affects later calls or DEFAULTS
+checks:
+  - name: tests
+    kind: test
+    command: ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider"]

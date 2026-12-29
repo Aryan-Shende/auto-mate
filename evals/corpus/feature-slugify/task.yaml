@@ -1,0 +1,16 @@
+id: feature-slugify
+kind: feature
+description: >-
+  Add slugify(text, max_length=None) to pkg/text.py. It turns text into a URL slug: lowercase it; every run of
+  characters other than the ASCII letters a-z and the digits 0-9 becomes a single hyphen; the result never starts or ends
+  with a hyphen. When max_length is given (a positive integer) the slug is cut to at most that many characters, and if
+  the cut leaves a trailing hyphen that hyphen is removed too. Text without any letters or digits gives an empty string.
+acceptance_criteria:
+  - "slugify('Hello, World!') returns 'hello-world'"
+  - runs of other characters collapse into one hyphen and the slug never starts or ends with one
+  - max_length truncates the slug and never leaves a trailing hyphen
+  - text without letters or digits gives an empty string
+checks:
+  - name: tests
+    kind: test
+    command: ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider"]

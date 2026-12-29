@@ -200,6 +200,13 @@ Publishing sends the ticket text and its images to Plane, so it always asks firs
 `plane` reference is stored on it and `external_id` is set to the ticket id), does not follow redirects (so the key
 cannot be forwarded to another host), and never prints the key. Nothing syncs back from Plane.
 
+## Measuring the loop
+
+`python -m auto_mate.evals` runs tasks that have a hidden grader under three arms (one plain call, a retry loop, and the
+real loop) and compares how often each gets it right against the tokens and money it used. It is a developer tool: it
+never runs in the test suite and never starts without a spending cap and a confirmation. See
+[evals/README.md](evals/README.md). `auto-mate stats` reports the same numbers for your own real tasks.
+
 ## Safety model
 
 - Never touches your checkout or branch: work happens in a **git worktree** on branch `auto-mate/<task-id>`
@@ -266,7 +273,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 ## Development
 
 ```bash
-uv run pytest            # ~490 tests, no Claude subscription or external network needed
+uv run pytest            # ~540 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint (rule set configured in pyproject.toml)
 auto-mate smoke-test   # optional, uses a little real quota

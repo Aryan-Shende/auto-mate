@@ -199,3 +199,21 @@ tokens) needs the measurement first.
 Not verified: a full real task with the new columns (only fake-engine runs and two single calls), usage from a timed-out call
 (the CLI is killed before it can report, so those calls stay unknown by design), and other providers' payloads (Bedrock, Vertex).
 
+## Feature: evaluation harness (branch `feat/eval-harness`, stacked on `feat/token-telemetry`)
+
+Why: token accounting says what a task cost, not whether the loop's extra planning and verification buys anything over a
+plain call. That needs the same tasks run under several approaches and graded by tests the agent never saw.
+
+- `python -m auto_mate.evals {validate,run,report}`: a corpus of tasks (starting repository, hidden grader, reference
+  solution), three arms (`single-shot`, `retry`, `auto-mate`), a runner with a hard cap on estimated spend that resumes where
+  it stopped, and a report that prints intervals, false passes and the cost per resolved run (all spend over resolved runs).
+- `validate` is free and fails a task that is already solved at the start or that its own solution does not solve.
+  Three seed tasks ship; one has a trap (a shallow-copy fix passes the visible tests and fails the hidden ones).
+- Mutation-checked: 31 deliberate breakages (hidden files reaching the agent, the cap, resume, false-pass logic, the guard
+  against real runs inside a test, ...) were each caught. The test for that guard puts a harmless fake `claude` on PATH, so
+  it cannot spend quota even if the guard breaks.
+
+Not verified: any live run. The harness has only run against a scripted engine, so there is no measured comparison yet, and
+three toy tasks could not support one anyway. A headless ultracode arm is not built: its keyword does not start a workflow
+from `claude -p`, and `--effort ultracode` headless is unprobed.
+
