@@ -32,10 +32,11 @@ from auto_mate.errors import (
     FailureClass,
     InvalidTransition,
     IsolationError,
+    NotFoundError,
     AutoMateError,
 )
 from auto_mate.evaluation import evaluate
-from auto_mate.investigation import extended, file_hash, files_outside_scope, verify_evidence
+from auto_mate.investigation import extended, file_hash, files_outside_scope, verify_evidence, verify_image_notes
 from auto_mate.executors.base import Executor
 from auto_mate.locks import FileLock, is_locked
 from auto_mate.loop import Action, Decision, LoopController
@@ -71,6 +72,7 @@ from auto_mate.routing import (
     route_verifier,
 )
 from auto_mate.session import Session
+from auto_mate.tickets import TicketStore
 from auto_mate.verification import run_checks
 
 log = logging.getLogger(__name__)
@@ -328,9 +330,11 @@ class Orchestrator:
         assert task.base_sha
         run.role = AgentRole.PLANNER
         route = route_planner(self.cfg.routing, task.task_description, task.acceptance_criteria)
+        read_dir, attachments, image_files = self._evidence(task)
         report = self.planner.investigate(
             task, run.context, route, run.worktree, run.task_dir / "planner.log",
-            lambda r: verify_evidence(r, run.worktree, task.base_sha or ""), run.revision,
+            lambda r: [*verify_evidence(r, run.worktree, task.base_sha or ""), *verify_image_notes(r, image_files)],
+            run.revision, attachments, read_dir,
         )  # fmt: skip
         if task.acceptance_criteria:  # criteria you supplied are binding: the planner cannot reword or drop them
             report = report.model_copy(update={"plan": report.plan.model_copy(update={"acceptance_criteria": task.acceptance_criteria})})
@@ -340,6 +344,25 @@ class Orchestrator:
             task.task_id, TaskStatus.AWAITING_PLAN_APPROVAL, f"investigation v{version} is ready for review",
             plan_version=version, plan_hash=file_hash(path), plan_approved_at=None,
         )  # fmt: skip
+
+    def _evidence(self, task: Task) -> tuple[Path | None, str, list[str]]:
+        """The ticket's images for the planner, each re-verified: (the one directory it may read, the listing for its prompt,
+        the stored file name of each image, which its plan must write a note about)."""
+        none: tuple[Path | None, str, list[str]] = (None, "(none)", [])
+        if not task.ticket_id:
+            return none
+        tickets = TicketStore(self.session.project.tickets_dir)
+        try:
+            ticket = tickets.get(task.ticket_id)
+        except NotFoundError:
+            return none  # the ticket file is gone, and its images with it
+        if not ticket.attachments:
+            return none
+        folder = tickets.attachments_dir(ticket.ticket_id).resolve()
+        for attachment in ticket.attachments:
+            tickets.read_attachment(ticket.ticket_id, attachment)  # fails closed if one was replaced or removed
+        listing = "\n".join(f"- {folder / a.file} ({a.mime}, {a.size} bytes), named {a.name!r}" for a in ticket.attachments)
+        return folder, listing, [a.file for a in ticket.attachments]
 
     def _impl_route(self, run: _Run) -> Route:
         assert run.plan

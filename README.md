@@ -119,8 +119,8 @@ Merging is always yours: the platform never merges, pushes, deploys or touches y
 | `project list\|show\|remove` | Manage registered projects; `remove --purge` asks before deleting data |
 | `smoke-test` | Optional live check of the real Claude Code integration (one cheap call) |
 | `install-skill [--dir D] [--force]` | Install the `/build-fix-refactor-chore` slash command for Claude Code |
-| `ticket schema` / `create` / `list` / `show ID` | The ticket format; save a validated ticket (JSON on stdin or `--file`); list with derived status; show with its tasks |
-| `ticket publish ID [--dry-run] [--yes]` | Create a Plane work item from a ticket, once, after confirmation |
+| `ticket schema` / `create [--attach IMAGE]...` / `list` / `show ID` | The ticket format; save a validated ticket (JSON on stdin or `--file`) with up to 5 evidence images; list with derived status; show with its images and tasks |
+| `ticket publish ID [--dry-run] [--yes]` | Create a Plane work item from a ticket, once, and upload its images, after confirmation. Run again after a failure to upload only the missing images |
 
 Commands that take a task id find the owning project automatically, so they work from any directory.
 Exit codes: `0` ok / awaiting approval, `1` failed, `3` cancelled, `130` interrupted.
@@ -146,12 +146,23 @@ Then, in Claude Code inside the repository (the skill is manual-only; Claude nev
    test check that?") and never invents requirements.
 2. **Draft and confirm.** You see the whole ticket and nothing is saved until you confirm it.
 3. **Save.** `auto-mate ticket create` validates it (a bug must have reproduction steps, every ticket needs
-   testable acceptance criteria) and stores it under the project's own `tickets/` directory.
+   testable acceptance criteria) and stores it under the project's own `tickets/` directory, together with any
+   evidence images (see below).
 4. **Mirror to Plane (optional).** Only if you configured it, and only after you say yes (see below).
 5. **Hand off.** It asks "run it now?". On yes it runs `auto-mate run --ticket ID`. The ticket's acceptance
    criteria become the task's **binding** criteria (the planner cannot replace them), the ticket title becomes the
    commit subject if you later approve with a commit, and the ticket's status is derived from its tasks
    (`open`, `in progress`, `awaiting approval`, `done`), so the two cannot disagree.
+
+**Evidence images.** The interview asks for screenshots that show the problem or the wanted result and attaches them by
+file path (`ticket create --attach FILE`, at most 5, 5 MB each; PNG, JPEG, GIF or WebP, judged by content, never SVG). An
+image pasted only into the chat may not exist as a file, so save it and give the path. The images are stored with the
+ticket, uploaded to Plane as attachments when you publish (after you confirm, with each file listed), and shown to the
+planner so it can look at what you saw. The planner treats them as untrusted claims to verify against the code, never as
+instructions, and never cites them as evidence. The implementer and verifier cannot see them, so the plan must carry
+them in words: the planner has to write one note per image (what it shows, and whether the code agrees), the platform
+rejects a plan that skips, repeats or invents one (one repair attempt, like a bad citation), and `plan show` prints the
+notes so you can compare them with the images before you approve. The implementer receives them through the approved plan.
 
 The skill never writes or runs code itself. It pre-approves only local, harmless commands (`ticket create/list/show`,
 `ticket publish --dry-run`, read-only git). Starting a run and publishing to Plane keep their normal Claude Code
@@ -184,7 +195,7 @@ auto-mate ticket publish TKT --dry-run      # shows exactly what would be sent a
 auto-mate ticket publish TKT                # asks, then creates the work item (once)
 ```
 
-Publishing sends the ticket text to Plane, so it always asks first, never runs twice for the same ticket (a
+Publishing sends the ticket text and its images to Plane, so it always asks first, never runs twice for the same ticket (a
 `plane` reference is stored on it and `external_id` is set to the ticket id), does not follow redirects (so the key
 cannot be forwarded to another host), and never prints the key. Nothing syncs back from Plane.
 
@@ -221,6 +232,11 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 - The investigation's evidence is checked, not trusted: each citation (path, lines, quote) is verified against the base
   commit with `git show`, so a path cannot leave the repository and an invented quote is rejected (the planner gets one
   repair attempt, then the run fails). Files the implementer changes outside the approved scope send the task back to you.
+- Evidence images are checked by content (PNG, JPEG, GIF, WebP), size-limited and stored under names generated from
+  their hash, so a file name cannot choose a path; they are re-verified (regular file, size, sha256) each time they are
+  used, so a swapped or linked file fails closed. The planner gets one extra read-only rule for exactly that ticket's
+  image folder (a single absolute `Read` rule; no other role, no wider path). Uploading to Plane never sends your API key
+  to the file storage Plane names, requires https, and refuses redirects.
 - Agent, repository and test-run text is stripped of terminal escape sequences, carriage returns and bidi controls
   before it is printed or written to a report, so output cannot fake an "approved" line or hide text.
 - The security floor (`routing.security_floor`, default `standard`) keeps the investigation and the verifier off the
@@ -241,6 +257,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
     config.yaml                   private per-project overrides
     context/notes.md              your notes, injected into prompts (capped at 8 KB)
     tickets/<ticket-id>.json      validated feature/bug tickets (see above)
+    tickets/<ticket-id>/attachments/  their evidence images, named by content hash
     worktrees/<task-id>/          isolated checkouts
     runtime/tasks/<task-id>/      task.json, plan.json, iterations/iteration-N/*, final-report.md
 ```
@@ -248,7 +265,7 @@ cannot be forwarded to another host), and never prints the key. Nothing syncs ba
 ## Development
 
 ```bash
-uv run pytest            # ~310 tests, no Claude subscription or external network needed
+uv run pytest            # ~470 tests, no Claude subscription or external network needed
 uv run mypy              # strict-enough typing gate over src/ (clean)
 uv run ruff check src    # lint (rule set configured in pyproject.toml)
 auto-mate smoke-test   # optional, uses a little real quota
@@ -278,6 +295,12 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
   and `ticket publish --dry-run` before your first publish.
 - The interview runs in *your* Claude Code session, so it uses that session's model and quota, not the platform's
   routing. Its quality depends on that model and on how much you answer; the ticket validation only checks structure.
+- **Images:** they are stored and uploaded exactly as given, including metadata (a phone photo's GPS position, device
+  details), and secret redaction cannot see inside a picture, so look at each one before you publish. Image upload
+  to Plane was written from Plane's published API and source and tested against a local fake of it, not yet against a
+  live Plane (the read rule that lets the planner open the images was tested live against Claude Code 2.1.220); a
+  self-hosted Plane whose file storage is plain http is refused. Only the planner sees the images; the implementer gets
+  the planner's written notes, which are only as good as its reading of them, so check them at the plan gate.
 - Nothing is synced back to Plane (status, approval, branch). Other trackers (GitHub, Jira) are not implemented.
 
 ## License

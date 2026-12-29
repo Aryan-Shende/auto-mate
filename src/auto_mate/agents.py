@@ -65,11 +65,11 @@ class AgentRunner:
     def run(
         self, *, task: Task, role: AgentRole, prompt: str, schema: type[M], route: Route,
         cwd: Path, iteration_id: int | None, log_path: Path,
-        validate: Callable[[M], list[str]] | None = None,
+        validate: Callable[[M], list[str]] | None = None, read_dir: Path | None = None,
     ) -> tuple[M, ExecutionResult]:  # fmt: skip
         """``validate`` returns problems found by deterministic checks on a schema-valid reply (for example citations
         that do not exist). Problems are handled exactly like malformed output: one repair attempt, then failure."""
-        result = self._invoke(task, role, prompt, schema, route, cwd, iteration_id, log_path)
+        result = self._invoke(task, role, prompt, schema, route, cwd, iteration_id, log_path, read_dir)
         try:
             return self._parse_and_check(result, schema, validate), result
         except AgentOutputError as first:
@@ -79,7 +79,7 @@ class AgentRunner:
                 f"{prompts.fenced('rejection_reason (untrusted: derived from your earlier output)', str(first))}\n\n"
                 f"{prompts.fenced('previous_reply (untrusted: your earlier output, truncated)', result.result_text[:_TAIL])}"
             )
-            retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path)
+            retry = self._invoke(task, role, repair, schema, route, cwd, iteration_id, log_path, read_dir)
             return self._parse_and_check(retry, schema, validate), retry
 
     def _parse_and_check(self, result: ExecutionResult, schema: type[M], validate: Callable[[M], list[str]] | None) -> M:
@@ -91,7 +91,7 @@ class AgentRunner:
 
     def _invoke(
         self, task: Task, role: AgentRole, prompt: str, schema: type[BaseModel], route: Route,
-        cwd: Path, iteration_id: int | None, log_path: Path,
+        cwd: Path, iteration_id: int | None, log_path: Path, read_dir: Path | None = None,
     ) -> ExecutionResult:  # fmt: skip
         remaining = self.cfg.loop.task_budget_usd - self.store.task_cost(task.task_id)
         if remaining <= 0:
@@ -99,7 +99,7 @@ class AgentRunner:
                 f"task budget of ${self.cfg.loop.task_budget_usd:.2f} (estimated) is used up; "
                 "raise loop.task_budget_usd if you want it to continue"
             )
-        policy = tools_for(role, self.cfg)
+        policy = tools_for(role, self.cfg, read_dir)
         request = ExecutionRequest(
             role=role, prompt=prompt, cwd=cwd, tier=route.tier,
             effort=Effort(task.pinned_effort) if task.pinned_effort else route.effort,
@@ -191,15 +191,16 @@ class Planner:
     def investigate(
         self, task: Task, context: str, route: Route, cwd: Path, log_path: Path,
         validate: Callable[[InvestigationReport], list[str]], revision: str = "",
+        attachments: str = "(none)", read_dir: Path | None = None,
     ) -> InvestigationReport:  # fmt: skip
         prompt = prompts.render(
             "planner", InvestigationReport, task_description=task.task_description,
-            acceptance_criteria=_bullets(task.acceptance_criteria),
+            acceptance_criteria=_bullets(task.acceptance_criteria), attachments=attachments,
             project_context=context or "(none)", revision=revision or "(none: first attempt)",
         )  # fmt: skip
         report, _ = self.runner.run(
             task=task, role=AgentRole.PLANNER, prompt=prompt, schema=InvestigationReport, route=route,
-            cwd=cwd, iteration_id=None, log_path=log_path, validate=validate,
+            cwd=cwd, iteration_id=None, log_path=log_path, validate=validate, read_dir=read_dir,
         )  # fmt: skip
         return report
 

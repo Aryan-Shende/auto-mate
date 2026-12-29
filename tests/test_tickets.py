@@ -13,7 +13,7 @@ from conftest import make_task
 from auto_mate.errors import ConfigError, NotFoundError
 from auto_mate.home import Home
 from auto_mate.store import SCHEMA, Store
-from auto_mate.tickets import ExternalRef, TicketDraft, TicketStore, new_ticket_id, parse_draft
+from auto_mate.tickets import MAX_IMAGE_BYTES, MAX_IMAGES, ExternalRef, Ticket, TicketDraft, TicketStore, new_ticket_id, parse_draft
 
 FEATURE = {
     "kind": "feature",
@@ -34,6 +34,18 @@ BUG = {
     "expected_behavior": "App starts with default settings",
     "actual_behavior": "KeyError: 'server'",
 }
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"png-body" * 4
+JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body" * 4
+GIF = b"GIF89a" + b"gif-body" * 4
+WEBP = b"RIFF\x10\x00\x00\x00WEBP" + b"webp-body" * 4
+
+
+def image(directory: Path, name: str = "shot.png", data: bytes = PNG) -> Path:
+    path = directory / name
+    path.write_bytes(data)
+    return path
 
 
 def draft(**overrides) -> dict:
@@ -223,3 +235,110 @@ def test_existing_database_without_ticket_id_is_upgraded_without_losing_data(tmp
 
 def test_fresh_database_already_has_the_column():
     assert "ticket_id TEXT" in SCHEMA
+
+
+# ------------------------------------------------------------ evidence images
+
+
+@pytest.fixture
+def tickets(tmp_path) -> TicketStore:
+    return TicketStore(tmp_path / "tickets")
+
+
+@pytest.mark.parametrize(("data", "mime", "ext"), [(PNG, "image/png", ".png"), (JPEG, "image/jpeg", ".jpg"), (GIF, "image/gif", ".gif"), (WEBP, "image/webp", ".webp")])
+def test_images_are_stored_under_generated_names_with_their_hash(tickets: TicketStore, tmp_path, data, mime, ext):
+    t = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path, "My Screenshot (1).bin", data)])
+    (a,) = t.attachments
+    assert (a.mime, a.file.endswith(ext), a.size) == (mime, True, len(data)) and re.fullmatch(r"[0-9a-f]{16}\.\w+", a.file)
+    assert a.name == "My_Screenshot_1" + ext  # display name: cleaned, and the extension follows the CONTENT, not the original name
+    assert tickets.read_attachment(t.ticket_id, a) == data
+    assert (tickets.attachments_dir(t.ticket_id) / a.file).stat().st_mode & 0o777 == 0o600
+    assert tickets.get(t.ticket_id).attachments == [a]
+
+
+@pytest.mark.parametrize("name", ['q"uote.png', "new\nline.png", ".hidden.png", "semi;colon.png", "ünï cödé.png", "a\r\nX-Evil: 1.png"])
+def test_a_hostile_file_name_cannot_reach_the_stored_name_or_a_header(tickets: TicketStore, tmp_path, name):
+    t = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path, name)])
+    (a,) = t.attachments
+    assert re.fullmatch(r"[A-Za-z0-9._-]+", a.name) and not a.name.startswith(".")  # safe to put in a form header and a prompt
+    assert [p.name for p in tickets.attachments_dir(t.ticket_id).iterdir()] == [a.file]  # the copy's name is generated from the content
+
+
+def test_a_hand_edited_ticket_cannot_point_an_attachment_outside_its_folder(tickets: TicketStore, tmp_path):
+    t = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path)])
+    path = tickets.dir / f"{t.ticket_id}.json"
+    data = json.loads(path.read_text())
+    data["attachments"][0]["file"] = "../../../etc/passwd"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ConfigError, match="corrupt or was edited"):
+        tickets.get(t.ticket_id)
+
+
+@pytest.mark.parametrize(("name", "data", "why"), [
+    ("notes.png", b"just some text", "not a PNG, JPEG, GIF or WebP"),
+    ("vector.png", b'<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>', "not a PNG, JPEG, GIF or WebP"),
+    ("empty.png", b"", "not a PNG, JPEG, GIF or WebP"),
+    ("big.png", PNG + b"0" * MAX_IMAGE_BYTES, "larger than"),
+])  # fmt: skip
+def test_only_real_images_within_the_size_limit_are_accepted(tickets: TicketStore, tmp_path, name, data, why):
+    with pytest.raises(ConfigError, match=why):
+        tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path, name, data)])
+    assert tickets.list() == [] and not tickets.dir.exists()  # nothing was written
+
+
+def test_a_missing_file_a_directory_and_a_symlink_to_a_non_image_are_refused(tickets: TicketStore, tmp_path):
+    secret = tmp_path / "id_rsa"
+    secret.write_text("pretend this file holds a private key")
+    (tmp_path / "link.png").symlink_to(secret)
+    (tmp_path / "dir.png").mkdir()
+    for bad, why in (("gone.png", "cannot read image"), ("dir.png", "not a regular file"), ("link.png", "not a PNG")):
+        with pytest.raises(ConfigError, match=why):
+            tickets.create(TicketDraft.model_validate(FEATURE), [tmp_path / bad])
+    assert not tickets.dir.exists()
+
+
+def test_too_many_and_duplicate_images_are_refused(tickets: TicketStore, tmp_path):
+    many = [image(tmp_path, f"{i}.png", PNG + bytes([i])) for i in range(MAX_IMAGES + 1)]
+    with pytest.raises(ConfigError, match=f"at most {MAX_IMAGES}"):
+        tickets.create(TicketDraft.model_validate(FEATURE), many)
+    with pytest.raises(ConfigError, match="same image"):
+        tickets.create(TicketDraft.model_validate(FEATURE), [many[0], image(tmp_path, "copy.png", PNG + bytes([0]))])
+    assert len(tickets.create(TicketDraft.model_validate(FEATURE), many[:MAX_IMAGES]).attachments) == MAX_IMAGES
+
+
+def test_a_failure_while_saving_leaves_no_ticket_and_no_stray_images(tickets: TicketStore, tmp_path, monkeypatch):
+    def broken(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tickets, "_write", broken)
+    with pytest.raises(OSError, match="disk full"):
+        tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path)])
+    assert not any(tickets.dir.iterdir())
+
+
+def test_stored_images_are_rechecked_when_used(tickets: TicketStore, tmp_path):
+    t = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path, "a.png", PNG), image(tmp_path, "b.png", PNG + b"2")])
+    a, b = t.attachments
+    folder = tickets.attachments_dir(t.ticket_id)
+    (folder / a.file).write_bytes(PNG[:-1] + b"X")  # same size, different content
+    with pytest.raises(ConfigError, match="missing or was changed"):
+        tickets.read_attachment(t.ticket_id, a)
+    twin = tmp_path / "twin.png"
+    twin.write_bytes((folder / b.file).read_bytes())  # byte-for-byte the same image, so only the "is it a link" check can tell
+    (folder / b.file).unlink()
+    (folder / b.file).symlink_to(twin)  # a link, even to an identical image, is not the stored file
+    with pytest.raises(ConfigError, match="missing or was changed"):
+        tickets.read_attachment(t.ticket_id, b)
+
+
+def test_a_ticket_saved_before_images_existed_still_loads_and_mark_uploaded_is_recorded(tickets: TicketStore, tmp_path):
+    t = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path)])
+    path = tickets.dir / f"{t.ticket_id}.json"
+    data = json.loads(path.read_text())
+    del data["attachments"]
+    path.write_text(json.dumps(data))
+    assert tickets.get(t.ticket_id).attachments == []
+    tickets.create(TicketDraft.model_validate(FEATURE))  # and a plain ticket needs no images folder
+    t2 = tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path)])
+    tickets.mark_uploaded(t2.ticket_id, t2.attachments[0].sha256, "asset-9")
+    assert tickets.get(t2.ticket_id).attachments[0].plane_asset_id == "asset-9" and isinstance(tickets.get(t2.ticket_id), Ticket)

@@ -40,8 +40,8 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 | `git.py` | Worktree isolation and inspection | Never touches the user's checkout |
 | `investigation.py` | Verifies every evidence citation against the base commit, compares changed files with the approved scope, hashes the report | The planner's output is checked mechanically, never trusted; the hash is what a human's approval binds to |
 | `textsafe.py` | Strips terminal escapes, `\r` and bidi controls from untrusted text | Reports and CLI output cannot be forged by agent, repo or test output |
-| `tickets.py` | Validated ticket model, per-project file store, derived status | The only way a human interview enters the loop; criteria it carries are binding |
-| `plane.py` | Plane work-item client (stdlib `urllib`) and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
+| `tickets.py` | Validated ticket model, per-project file store (including evidence images), derived status | The only way a human interview enters the loop; criteria it carries are binding; an image is accepted only if its content is one |
+| `plane.py` | Plane work-item client (stdlib `urllib`), the presigned image upload, and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
 | `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call |
 
 ## State machine
@@ -123,16 +123,32 @@ are resumable; exhausting the iteration budget is not.
         │  JSON on stdin
         ▼
 auto-mate ticket create  ── validates (TicketDraft) ──► projects/<slug>/tickets/<id>.json
+  [--attach IMAGE ...]                                    + tickets/<id>/attachments/<hash>.<ext>
         │                                                          │ optional, human-confirmed
         │                                                          ▼
         │                                                   ticket publish ──► Plane work item
+        │                                                                      + image attachments
         ▼
 auto-mate run --ticket <id>  ──►  Task(ticket_id, description, binding criteria)  ──►  the loop (unchanged)
 ```
 
-The orchestrator stays ticket-agnostic: the CLI loads the ticket and passes description, criteria and the link;
-`Task.ticket_id` is the only addition to the loop's data model (added to existing databases by an additive,
-idempotent migration). A ticket's status is derived from its tasks, never stored.
+The orchestrator stays ticket-agnostic except for one thing: the CLI loads the ticket and passes description,
+criteria and the link, and before the planner investigates, the orchestrator re-verifies the ticket's evidence
+images (`_evidence`). `Task.ticket_id` is the only addition to the loop's data model (added to existing databases by
+an additive, idempotent migration). A ticket's status is derived from its tasks, never stored.
+
+Evidence images. They are validated by content (PNG, JPEG, GIF or WebP; never SVG), size-limited, stored under a
+name generated from their hash, and re-checked (regular file, size, sha256) every time they are used, so a swapped
+file fails closed. Two things consume them. `publish` uploads them to Plane in Plane's three-step presigned flow:
+the storage address is chosen by Plane, so it must be https, receives no API key and may not redirect; per-image
+state on the ticket means a retry uploads only what is missing. The planner (and only the planner) is given one
+extra read-only rule for that ticket's image folder, so it can look at them; text inside an image is data, like
+every other ticket field, and an image can never be cited as evidence because citations must be repository files.
+
+The implementer cannot see images, so the plan carries them in words: `plan.image_notes` holds one note per image (what it
+shows, and whether the code agrees). `verify_image_notes` rejects a plan that skips, repeats or invents a note (one repair
+attempt, like a bad citation), `plan show` prints the notes next to the images' location for the human to compare, and the
+implementer receives them in the plan JSON, marked as a claim to check rather than an instruction.
 
 Trust boundaries: the skill is manual-only (`disable-model-invocation`), cannot edit files, and pre-approves only
 local commands; `run` and `publish --yes` keep Claude Code's own permission prompt in addition to the skill's
@@ -170,3 +186,6 @@ These are deliberately the *only* seams; nothing speculative was built.
 - `total_cost_usd` is present on a subscription login but is an API-equivalent estimate.
 - `permission_denials` lists blocked calls while the run still "succeeds"; the platform logs them.
 - Prompts go via stdin so they never appear in `ps`.
+- A `Read(//abs/dir/**)` rule (double slash = absolute path) grants read access to exactly that directory, images
+  included. Under `dontAsk`, with the platform's flags, a sibling directory, a `dir/../sibling` traversal and a symlink
+  inside `dir` pointing outside it were all denied. This is how the planner is given a ticket's evidence images.

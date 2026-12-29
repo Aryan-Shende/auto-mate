@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from fake_plane import FakePlane
+from fake_plane import FakePlane, FakeStorage
 from auto_mate.config import PlaneConfig, build_config, load_config
 from auto_mate.errors import ConfigError, IntegrationError
 from auto_mate.plane import EXTERNAL_SOURCE, PlaneClient, publish, ticket_html
 from auto_mate.tickets import Ticket, TicketDraft, TicketStore
-from test_tickets import BUG, FEATURE
+from test_tickets import BUG, FEATURE, JPEG, PNG, image
 
 KEY = "plane_api_abcdef1234567890"
 
@@ -231,3 +231,140 @@ def test_if_saving_the_link_fails_after_creation_the_error_says_so(plane: FakePl
     monkeypatch.setattr(tickets, "add_external", broken)
     with pytest.raises(IntegrationError, match=r"WAS created \(id wi-uuid-1\).*disk full.*Do not publish again"):
         publish(tickets, client(plane), t.ticket_id)
+
+
+# ---------------------------------------------------------------- attachments
+
+
+@pytest.fixture
+def storage():
+    server = FakeStorage()
+    yield server
+    server.stop()
+
+
+FIELDS = {"key": "uploads/a.png", "policy": "POLICY-BLOB", "x-amz-signature": "SIGNATURE-VALUE", "Content-Type": "image/png"}
+
+
+def creds(storage: FakeStorage, asset: str = "asset-1", fields: dict | None = None) -> dict:
+    return {"upload_data": {"url": storage.url + "/", "fields": fields or FIELDS}, "asset_id": asset, "attachment": {}, "asset_url": "/x"}
+
+
+ATTACH = "/api/v1/workspaces/acme/projects/proj-123/work-items/wi-1/attachments/"
+
+
+def test_attach_file_follows_the_documented_three_step_upload(plane: FakePlane, storage: FakeStorage):
+    plane.respond(200, creds(storage))
+    plane.respond(204, b"")
+    assert client(plane).attach_file("wi-1", "shot.png", "image/png", PNG) == "asset-1"
+    create, done = plane.requests
+    assert (create.method, create.path) == ("POST", ATTACH)
+    assert create.body == {"name": "shot.png", "type": "image/png", "size": len(PNG), "external_source": EXTERNAL_SOURCE}
+    assert create.headers["x-api-key"] == KEY and done.headers["x-api-key"] == KEY
+    assert (done.method, done.path, done.body) == ("PATCH", ATTACH + "asset-1/", {"is_uploaded": True})
+    ((headers, body),) = storage.requests
+    assert "x-api-key" not in headers and KEY.encode() not in body  # the storage host is chosen by Plane: it never sees our key
+    assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert body.index(b'name="key"') < body.index(b'name="policy"') < body.index(b'name="file"')  # credential fields first, the file last
+    assert b'name="Content-Type"\r\n\r\nimage/png\r\n' in body and b'filename="shot.png"' in body and PNG in body and body.endswith(b"--\r\n")
+
+
+def test_a_storage_refusal_reports_its_code_but_never_its_body_or_the_credential_fields(plane: FakePlane, storage: FakeStorage):
+    plane.respond(200, creds(storage))
+    storage.script.append((403, b"<Error><Code>AccessDenied</Code><Message>SIGNATURE-VALUE leaky</Message></Error>", {}))
+    with pytest.raises(IntegrationError, match=r"HTTP 403 \(AccessDenied\)") as err:
+        client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+    assert not any(secret in str(err.value) for secret in ("SIGNATURE-VALUE", "POLICY-BLOB", "leaky", KEY))
+    assert len(plane.requests) == 1  # no "uploaded" confirmation for a file that never arrived
+
+
+def test_an_unreachable_storage_host_is_reported_not_crashed(plane: FakePlane):
+    gone = FakeStorage()
+    body = creds(gone)
+    gone.stop()
+    plane.respond(200, body)
+    with pytest.raises(IntegrationError, match="could not reach the file storage") as err:
+        client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+    assert "SIGNATURE-VALUE" not in str(err.value) and len(plane.requests) == 1
+
+
+def test_a_storage_redirect_is_not_followed(plane: FakePlane, storage: FakeStorage):
+    elsewhere = FakeStorage()
+    try:
+        plane.respond(200, creds(storage))
+        storage.script.append((307, b"", {"Location": elsewhere.url + "/"}))
+        with pytest.raises(IntegrationError, match="redirects are not followed"):
+            client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+        assert elsewhere.requests == []
+    finally:
+        elsewhere.stop()
+
+
+@pytest.mark.parametrize("url", ["http://example.com/up", "ftp://example.com/up", "https://user:hunter2@example.com/up", "https:///nohost", "//example.com/up", "file:///etc/passwd"])
+def test_a_storage_address_that_is_not_plain_https_is_refused_and_nothing_is_sent(plane: FakePlane, storage: FakeStorage, url):
+    plane.respond(200, {"upload_data": {"url": url, "fields": FIELDS}, "asset_id": "asset-1"})
+    with pytest.raises(IntegrationError, match="not a plain https URL") as err:
+        client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+    assert "hunter2" not in str(err.value) and len(plane.requests) == 1 and storage.requests == []
+
+
+@pytest.mark.parametrize("reply", [
+    b"not json", {}, {"upload_data": None, "asset_id": "a"}, {"upload_data": {"url": "https://e.com/"}, "asset_id": "a"},
+    {"upload_data": {"url": "https://e.com/", "fields": {"key": 1}}, "asset_id": "a"},
+    {"upload_data": {"url": "https://e.com/", "fields": {"a b": "x"}}, "asset_id": "a"},
+    {"upload_data": {"url": "https://e.com/", "fields": {'k"\r\nX: y': "x"}}, "asset_id": "a"},
+    {"upload_data": {"url": "https://e.com/", "fields": {"File": "x"}}, "asset_id": "a"},
+    {"upload_data": {"url": "https://e.com/", "fields": {}}, "asset_id": "../../other"},
+    {"upload_data": {"url": "https://e.com/", "fields": {}}, "asset_id": 7},
+    {"upload_data": {"url": 5, "fields": {}}, "asset_id": "a"},
+])  # fmt: skip
+def test_upload_credentials_that_are_not_exactly_the_documented_shape_are_refused(plane: FakePlane, storage: FakeStorage, reply):
+    plane.respond(200, reply)
+    with pytest.raises(IntegrationError, match="not in the expected shape"):
+        client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+    assert len(plane.requests) == 1 and storage.requests == []
+
+
+def test_plane_rejecting_the_attachment_scope_is_an_actionable_error(plane: FakePlane, storage: FakeStorage):
+    plane.respond(403, {"detail": "no"})
+    with pytest.raises(IntegrationError, match="HTTP 403"):
+        client(plane).attach_file("wi-1", "shot.png", "image/png", PNG)
+    assert storage.requests == []
+
+
+def two_images(tickets: TicketStore, tmp_path):
+    return tickets.create(TicketDraft.model_validate(FEATURE), [image(tmp_path, "a.png", PNG), image(tmp_path, "b.jpg", JPEG)])
+
+
+def test_publish_uploads_each_image_once_and_a_retry_sends_only_what_is_missing(plane: FakePlane, storage: FakeStorage, tickets: TicketStore, tmp_path):
+    t = two_images(tickets, tmp_path)
+    for reply in ((201, {"id": "wi-1", "sequence_id": 3}), (200, creds(storage, "asset-a")), (204, b""), (200, creds(storage, "asset-b"))):
+        plane.respond(*reply)
+    storage.script.extend([(204, b"", {}), (500, b"<Error><Code>InternalError</Code></Error>", {})])  # image a arrives, image b does not
+    with pytest.raises(IntegrationError, match=r"work item exists \(id wi-1\).*uploading b\.jpg failed.*ticket publish .* again"):
+        publish(tickets, client(plane), t.ticket_id)
+    got = tickets.get(t.ticket_id)
+    assert [a.plane_asset_id for a in got.attachments] == ["asset-a", None] and got.external[0].external_id == "wi-1"
+
+    plane.respond(200, creds(storage, "asset-b"))
+    plane.respond(204, b"")
+    assert publish(tickets, client(plane), t.ticket_id).external_id == "wi-1"
+    assert [a.plane_asset_id for a in tickets.get(t.ticket_id).attachments] == ["asset-a", "asset-b"]
+    assert [r.path for r in plane.requests if r.method == "POST" and r.path.endswith("/work-items/")] == [r.path for r in plane.requests[:1]]  # one work item
+    assert len(storage.requests) == 3 and storage.requests[0][1].count(PNG) == 1 and storage.requests[2][1].count(JPEG) == 1  # a, b (failed), b again
+    with pytest.raises(ConfigError, match="already published"):
+        publish(tickets, client(plane), t.ticket_id)
+
+
+def test_a_changed_image_stops_the_publish_before_anything_is_sent(plane: FakePlane, tickets: TicketStore, tmp_path):
+    t = two_images(tickets, tmp_path)
+    (tickets.attachments_dir(t.ticket_id) / t.attachments[1].file).write_bytes(JPEG[:-1] + b"X")
+    with pytest.raises(ConfigError, match="missing or was changed"):
+        publish(tickets, client(plane), t.ticket_id)
+    assert plane.requests == [] and tickets.get(t.ticket_id).external == []  # not even the work item: no half-published ticket
+
+
+def test_publishing_a_ticket_without_images_makes_no_attachment_requests(plane: FakePlane, tickets: TicketStore):
+    t = tickets.create(TicketDraft.model_validate(FEATURE))
+    publish(tickets, client(plane), t.ticket_id)
+    assert [r.method for r in plane.requests] == ["POST"] and "attachments" not in plane.requests[0].path

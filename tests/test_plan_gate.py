@@ -20,7 +20,7 @@ from auto_mate import cli, git
 from auto_mate.agents import AgentRunner, Planner
 from auto_mate.config import build_config
 from auto_mate.errors import ConfigError, FailureClass, InvalidTransition
-from auto_mate.investigation import extended, file_hash, files_outside_scope, verify_evidence
+from auto_mate.investigation import extended, file_hash, files_outside_scope, verify_evidence, verify_image_notes
 from auto_mate.models import AgentRole, InvestigationReport, TaskStatus as S, Tier
 from auto_mate.routing import Route
 from auto_mate.textsafe import strip_control
@@ -529,6 +529,24 @@ def test_the_investigation_prompt_schema_and_permissions_are_identical_for_every
     assert not {"Edit", "Write"} & set(seen[0][2] or [])  # the investigator stays read-only
 
 
+def test_the_evidence_folder_grant_is_identical_for_every_model_tier(store, cfg, tmp_path):
+    """The one extra read rule depends on the task's ticket, never on the model that investigates it."""
+    task = make_task()
+    store.create_task(task)
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+    seen = []
+    for tier in Tier:
+        ex = FakeExecutor(plan_step())
+        Planner(AgentRunner(ex, store, cfg)).investigate(
+            task, "ctx", Route(tier=tier, effort=None, reason="t"), tmp_path, tmp_path / "p.log", lambda r: [], "", "- img", folder,
+        )  # fmt: skip
+        req = ex.requests[0]
+        seen.append((req.prompt, req.tools, req.allowed_tools, req.disallowed_tools))
+    assert len({json.dumps(s, sort_keys=True, default=str) for s in seen}) == 1
+    assert any(r.startswith("Read(//") for r in seen[0][2]) and "- img" in seen[0][0]
+
+
 def test_the_verifier_and_investigation_never_run_below_the_security_floor(home, git_repo):
     cheap = {"routing": {"tiers": {"economy": {"model": "haiku", "effort": "low"}, "standard": {"model": "sonnet", "effort": "medium"}, "deep": {"model": "opus", "effort": "high"}}}}
     low_plan = copy.deepcopy(INVESTIGATION)
@@ -572,3 +590,49 @@ def test_a_database_from_before_the_gate_gains_the_new_columns_without_changing_
     assert old.status is S.COMPLETED and old.ticket_id == "tkt-1" and old.task_description == "A task from before the gate"
     store.close()
     Store(path).close()  # opening again must not fail on the columns that now exist
+
+
+# ============================================================ ticket images in the plan
+
+
+def report_with_notes(*files: str) -> InvestigationReport:
+    notes = [{"file": f, "shows": "A table with a Name and a Designation column", "against_code": "The code agrees with it"} for f in files]
+    return InvestigationReport.model_validate({**INVESTIGATION, "plan": {**INVESTIGATION["plan"], "image_notes": notes}})
+
+
+@pytest.mark.parametrize(("notes", "listed", "problem"), [
+    (["a.png"], ["a.png"], None),
+    ([], [], None),
+    (["a.png", "b.png"], ["b.png", "a.png"], None),  # order does not matter
+    ([], ["a.png"], "no note for the ticket image 'a.png'"),
+    (["a.png"], ["a.png", "b.png"], "no note for the ticket image 'b.png'"),
+    (["a.png", "evil.png"], ["a.png"], "'evil.png', which is not a listed ticket image"),
+    (["a.png"], [], "'a.png', which is not a listed ticket image"),  # notes for a ticket with no images
+    (["a.png", "a.png"], ["a.png"], "more than one note for 'a.png'"),
+])  # fmt: skip
+def test_every_listed_image_needs_exactly_one_note_and_no_other(notes, listed, problem):
+    problems = verify_image_notes(report_with_notes(*notes), listed)
+    assert (problem is None and problems == []) or (problem is not None and any(problem in p for p in problems))
+
+
+def test_image_notes_are_bounded_and_must_say_something():
+    base = {"file": "a.png", "shows": "A table with a Name column", "against_code": "The code agrees"}
+    for bad in ({"shows": "tiny"}, {"shows": "x" * 1501}, {"against_code": ""}, {"file": ""}, {"extra": "field"}):
+        with pytest.raises(ValidationError):
+            InvestigationReport.model_validate({**INVESTIGATION, "plan": {**INVESTIGATION["plan"], "image_notes": [{**base, **bad}]}})
+    with pytest.raises(ValidationError):
+        InvestigationReport.model_validate({**INVESTIGATION, "plan": {**INVESTIGATION["plan"], "image_notes": [base] * 11}})
+
+
+def test_a_plan_from_before_image_notes_existed_still_loads():
+    assert InvestigationReport.model_validate(INVESTIGATION).plan.image_notes == []
+
+
+def test_the_gate_report_shows_the_notes_only_when_there_are_some():
+    from auto_mate.reports import render_investigation
+
+    task = make_task(ticket_id="tkt-20261229-000000-abcd")
+    shown = render_investigation(task, 1, report_with_notes("3f2a9c1e5b7d4e8a.png"))
+    assert "## What the ticket images show" in shown and "`3f2a9c1e5b7d4e8a.png`: A table with a Name" in shown
+    assert "auto-mate ticket show tkt-20261229-000000-abcd" in shown and "cannot see them" in shown
+    assert "## What the ticket images show" not in render_investigation(task, 1, report_with_notes())

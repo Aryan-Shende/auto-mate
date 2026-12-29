@@ -148,6 +148,10 @@ def _orchestrator(session: Session) -> Orchestrator:
     return orch
 
 
+def _kb(size: int) -> str:
+    return f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} B"
+
+
 def _when(dt: Any) -> str:
     return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S") if dt else "-"
 
@@ -553,8 +557,9 @@ def ticket_schema() -> None:
 def ticket_create(
     ctx: typer.Context, repo: RepoOpt = None,
     file: Annotated[Path | None, typer.Option("--file", "-f", help="Ticket JSON file (default: read stdin).")] = None,
+    attach: Annotated[list[Path] | None, typer.Option("--attach", "-a", help="An evidence image (PNG, JPEG, GIF or WebP; repeatable, at most 5, 5 MB each).")] = None,
 ) -> None:
-    """Validate a ticket (JSON on stdin or --file) and save it in the current project. Nothing is run or sent anywhere."""
+    """Validate a ticket (JSON on stdin or --file) and save it, with any evidence images, in the current project. Nothing is run or sent anywhere."""
     try:
         raw = file.read_text() if file else sys.stdin.read()
     except OSError as exc:
@@ -563,8 +568,9 @@ def ticket_create(
         raise ConfigError("no ticket JSON received: pipe it on stdin or pass --file (see `auto-mate ticket schema`)")
     draft = parse_draft(raw)  # validated before anything is registered or written
     session = _open(ctx, repo)
-    ticket = TicketStore(session.project.tickets_dir).create(draft)
-    typer.secho(f"Created ticket {ticket.ticket_id} ({ticket.kind}, {len(ticket.acceptance_criteria)} acceptance criteria) in project {session.project.slug}", fg=typer.colors.GREEN)
+    ticket = TicketStore(session.project.tickets_dir).create(draft, attach or [])
+    images = f", {len(ticket.attachments)} image(s)" if ticket.attachments else ""
+    typer.secho(f"Created ticket {ticket.ticket_id} ({ticket.kind}, {len(ticket.acceptance_criteria)} acceptance criteria{images}) in project {session.project.slug}", fg=typer.colors.GREEN)
     typer.echo(f"  run it:   auto-mate run --ticket {ticket.ticket_id}\n  mirror:   auto-mate ticket publish {ticket.ticket_id} --dry-run")
 
 
@@ -598,6 +604,8 @@ def ticket_show(ctx: typer.Context, ticket_id: str, repo: RepoOpt = None) -> Non
     for heading, items in (("Acceptance criteria (binding)", t.acceptance_criteria), ("Constraints", t.constraints), ("Out of scope", t.out_of_scope), ("Affected areas", t.affected_areas)):
         if items:
             typer.echo(f"\n{heading}:\n" + "\n".join(f"  - {i}" for i in items))
+    if t.attachments:
+        typer.echo(f"\nImages (in {TicketStore(session.project.tickets_dir).attachments_dir(ticket_id)}):\n" + "\n".join(f"  - {a.name} ({a.mime}, {_kb(a.size)})" + (" [in Plane]" if a.plane_asset_id else "") for a in t.attachments))
     for ref in t.external:
         typer.echo(f"\nPublished to {ref.system}: work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else "") + f" on {_when(ref.published_at)}")
     if tasks:
@@ -611,7 +619,7 @@ def ticket_publish(
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would be created and where; send nothing.")] = False,
     yes: YesOpt = False,
 ) -> None:
-    """Create a Plane work item from a ticket (once). Sends the ticket text to Plane, so it asks first."""
+    """Create a Plane work item from a ticket (once) and upload its images. Sends the ticket text and images to Plane, so it asks first."""
     session = _open_for_ticket(ctx, ticket_id, repo)
     plane_cfg = session.cfg.integrations.plane
     if plane_cfg is None:
@@ -620,19 +628,27 @@ def ticket_publish(
     store = TicketStore(session.project.tickets_dir)
     ticket = store.get(ticket_id)
     client = PlaneClient(plane_cfg)
-    if any(r.system == "plane" for r in ticket.external):
+    existing = next((r for r in ticket.external if r.system == "plane"), None)
+    pending = [a for a in ticket.attachments if not a.plane_asset_id]
+    if existing and not pending:
         raise ConfigError(f"ticket {ticket_id} was already published to Plane; refusing to create a duplicate")
-    typer.echo(f"Would create a Plane work item:\n  where:    {plane_cfg.base_url}  workspace {plane_cfg.workspace_slug}  project {plane_cfg.project_id}")
+    what = f"Plane work item #{existing.sequence_id or existing.external_id} already exists; would upload the images it is missing" if existing else "Would create a Plane work item"
+    typer.echo(f"{what}:\n  where:    {plane_cfg.base_url}  workspace {plane_cfg.workspace_slug}  project {plane_cfg.project_id}")
     typer.echo(f"  title:    {_safe(ticket.title)}\n  priority: {ticket.priority}\n  content:  summary, {len(ticket.acceptance_criteria)} acceptance criteria"
                + (", reproduction" if ticket.kind == "bug" else "") + f"\n  api key:  ${plane_cfg.api_key_env} is {'set' if client.api_key_present() else 'NOT set'}")  # fmt: skip
+    for a in pending:
+        typer.echo(f"  image:    {a.name} ({a.mime}, {_kb(a.size)})")
+    if pending:
+        typer.echo(f"  The images are uploaded as they are, with any metadata inside them. Look at them first: {store.attachments_dir(ticket_id)}")
     if dry_run:
         typer.echo("Dry run: nothing was sent.")
         return
-    if not yes and not typer.confirm("Send this ticket to Plane?", default=False):
+    question = "Send this ticket and its image(s) to Plane?" if pending and not existing else "Upload the image(s) to Plane?" if existing else "Send this ticket to Plane?"
+    if not yes and not typer.confirm(question, default=False):
         typer.echo("Not published.")
         raise typer.Exit(1)
     ref = publish(store, client, ticket_id)
-    typer.secho(f"Published: Plane work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else ""), fg=typer.colors.GREEN)
+    typer.secho(f"Published: Plane work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else "") + (f", {len(pending)} image(s) uploaded" if pending else ""), fg=typer.colors.GREEN)
 
 
 @app.command("install-skill")

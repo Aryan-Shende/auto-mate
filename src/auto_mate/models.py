@@ -211,6 +211,18 @@ class PlanStep(Model):
     complexity: Complexity = "medium"
 
 
+class ImageNote(Model):
+    """The planner's reading of one ticket image. The implementer cannot see images, so this is how what they show reaches it,
+    and the human checks it against the image at the plan gate."""
+
+    file: str = Field(min_length=1, max_length=80, description="The image's file name: the last part of its path in ticket_attachments.")
+    shows: str = Field(
+        min_length=10, max_length=1500,
+        description="What is visible, in your own words and specific (labels, columns, values, layout) so someone who cannot see it could act on it.",
+    )  # fmt: skip
+    against_code: str = Field(min_length=5, max_length=800, description="Whether the code agrees with what the image shows, differs, or you cannot tell, and why.")
+
+
 class Plan(Model):
     summary: str
     acceptance_criteria: list[str] = Field(min_length=1)
@@ -219,6 +231,10 @@ class Plan(Model):
     regression_risks: list[str] = Field(default_factory=list)
     verification_requirements: list[str] = Field(default_factory=list)
     overall_complexity: Complexity = "medium"
+    image_notes: list[ImageNote] = Field(
+        default_factory=list, max_length=10,
+        description="Exactly one note per image listed in ticket_attachments, none if no image is listed.",
+    )  # fmt: skip
 
 
 _MAX_QUOTE = 300

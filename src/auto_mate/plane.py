@@ -3,6 +3,10 @@
 API facts, from https://developers.plane.so (not yet verified against a live Plane workspace):
 ``POST /api/v1/workspaces/{workspace_slug}/projects/{project_id}/work-items/`` with header ``X-API-Key``;
 only ``name`` is required; ``external_source``/``external_id`` link to another system; 60 requests/minute.
+Images: ``POST .../work-items/{id}/attachments/`` (name, type, size) answers ``upload_data`` {url, fields} and ``asset_id``;
+the bytes go as multipart form-data (fields first, ``file`` last) to that storage url, with no API key; then
+``PATCH .../attachments/{asset_id}/`` with ``is_uploaded: true``. The reply keys come from Plane's source, the rest from
+its docs; none of it is verified against a live workspace.
 """
 
 from __future__ import annotations
@@ -10,15 +14,17 @@ from __future__ import annotations
 import html
 import json
 import os
+import re
+import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from auto_mate import __version__
-from auto_mate.config import PlaneConfig
+from auto_mate.config import _LOCAL_HOSTS, PlaneConfig
 from auto_mate.errors import ConfigError, IntegrationError
 from auto_mate.redact import redact
 from auto_mate.tickets import ExternalRef, Ticket, TicketStore
@@ -26,6 +32,9 @@ from auto_mate.tickets import ExternalRef, Ticket, TicketStore
 EXTERNAL_SOURCE = "auto-mate"
 _MAX_BODY = 1_000_000
 _ERROR_EXCERPT = 300
+_ID = re.compile(r"[A-Za-z0-9_-]+")
+_FIELD = re.compile(r"[A-Za-z0-9._-]+")
+_S3_CODE = re.compile(rb"<Code>([A-Za-z0-9]+)</Code>")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -36,6 +45,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _upload_credentials(raw: bytes) -> tuple[str, dict[str, str], str]:
+    """(storage url, form fields, attachment id) from Plane's reply, or an error if it is not exactly that. The fields
+    are a credential and are never printed or logged."""
+    bad = IntegrationError("Plane's upload credentials were not in the expected shape (upload_data.url, upload_data.fields, asset_id); nothing was uploaded")
+    try:
+        data = json.loads(raw)
+        url, fields, asset_id = data["upload_data"]["url"], data["upload_data"]["fields"], data["asset_id"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise bad from None
+    if not (isinstance(url, str) and isinstance(asset_id, str) and _ID.fullmatch(asset_id) and isinstance(fields, dict)):
+        raise bad
+    if not all(isinstance(k, str) and _FIELD.fullmatch(k) and k.lower() != "file" and isinstance(v, str) for k, v in fields.items()):
+        raise bad
+    return url, fields, asset_id
 
 
 def ticket_html(ticket: Ticket) -> str:
@@ -87,13 +112,13 @@ class PlaneClient:
             )
         return key
 
-    def _request(self, method: str, body: dict[str, Any] | None = None) -> tuple[int, bytes]:
+    def _request(self, method: str, body: dict[str, Any] | None = None, url: str | None = None) -> tuple[int, bytes]:
         headers = {"X-API-Key": self._api_key(), "Accept": "application/json", "User-Agent": f"auto-mate/{__version__}"}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(self.collection_url, data=data, method=method, headers=headers)  # noqa: S310 - scheme validated in config
+        request = urllib.request.Request(url or self.collection_url, data=data, method=method, headers=headers)  # noqa: S310 - scheme validated in config
         try:
             with _OPENER.open(request, timeout=self.cfg.timeout_seconds) as response:
                 return response.status, response.read(_MAX_BODY)
@@ -142,6 +167,43 @@ class PlaneClient:
         """Read-only: confirms the URL, workspace, project and key work, without creating anything."""
         self._request("GET")
 
+    def attach_file(self, work_item_id: str, name: str, mime: str, data: bytes) -> str:
+        """Plane's presigned upload, in three steps: ask Plane for upload credentials, POST the bytes to the storage address
+        it names, tell Plane the file arrived. Returns the attachment id. Plane chooses the storage host, so the API key is
+        never sent there and redirects are not followed."""
+        item_url = f"{self.collection_url}{quote(work_item_id, safe='')}/attachments/"
+        _, raw = self._request("POST", {"name": name, "type": mime, "size": len(data), "external_source": EXTERNAL_SOURCE}, url=item_url)
+        url, fields, asset_id = _upload_credentials(raw)
+        self._upload_to_storage(url, fields, name, mime, data)
+        self._request("PATCH", {"is_uploaded": True}, url=f"{item_url}{asset_id}/")
+        return asset_id
+
+    def _upload_to_storage(self, url: str, fields: dict[str, str], name: str, mime: str, data: bytes) -> None:
+        target = urlparse(url)
+        if (target.scheme != "https" and not (target.scheme == "http" and target.hostname in _LOCAL_HOSTS)) or not target.hostname or target.username or target.password:
+            raise IntegrationError(
+                f"Plane named an upload address that is not a plain https URL ({target.scheme or '?'}://{target.hostname or '?'}), so the image was not sent. "
+                "Plane's file storage must be reachable over https (a self-hosted Plane with plain-http storage is refused)."
+            )
+        boundary = secrets.token_hex(16)
+        body = b"".join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items())
+        body += f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
+        body += data + f"\r\n--{boundary}--\r\n".encode()
+        headers = {"Content-Type": f"multipart/form-data; boundary={boundary}", "User-Agent": f"auto-mate/{__version__}"}  # no API key: the credentials are in the form
+        request = urllib.request.Request(url, data=body, method="POST", headers=headers)  # noqa: S310 - scheme checked above
+        where = target.hostname
+        try:
+            with _OPENER.open(request, timeout=self.cfg.timeout_seconds) as response:
+                if not 200 <= response.status < 300:
+                    raise IntegrationError(f"the file storage at {where} answered HTTP {response.status}")
+        except urllib.error.HTTPError as exc:
+            code = _S3_CODE.search(exc.read(2000))
+            why = f" ({code.group(1).decode()})" if code else ""
+            redirected = " It redirected the upload, and redirects are not followed." if 300 <= exc.code < 400 else ""
+            raise IntegrationError(f"the file storage at {where} rejected the upload with HTTP {exc.code}{why}.{redirected}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise IntegrationError(f"could not reach the file storage at {where}: {redact(str(getattr(exc, 'reason', exc)))}") from None
+
     def create_work_item(self, ticket: Ticket) -> ExternalRef:
         status, raw = self._request("POST", {
             "name": ticket.title, "description_html": ticket_html(ticket), "priority": ticket.priority,
@@ -158,16 +220,30 @@ class PlaneClient:
 
 
 def publish(tickets: TicketStore, client: PlaneClient, ticket_id: str) -> ExternalRef:
-    """Create the Plane work item once. A ticket that already has a Plane reference is never sent again."""
+    """Create the Plane work item once, then upload the ticket's images. A ticket that already has a Plane reference is
+    never created again; publishing it again only uploads the images that did not make it the first time."""
     ticket = tickets.get(ticket_id)
-    if any(ref.system == "plane" for ref in ticket.external):
+    ref = next((r for r in ticket.external if r.system == "plane"), None)
+    pending = [a for a in ticket.attachments if not a.plane_asset_id]
+    if ref and not pending:
         raise ConfigError(f"ticket {ticket_id} was already published to Plane; refusing to create a duplicate")
-    ref = client.create_work_item(ticket)
-    try:
-        tickets.add_external(ticket_id, ref)
-    except Exception as exc:
-        raise IntegrationError(
-            f"the Plane work item WAS created (id {ref.external_id}) but saving its link to ticket {ticket_id} failed: {exc}. "
-            "Do not publish again; add the link by hand or delete the work item in Plane."
-        ) from exc
+    files = [(a, tickets.read_attachment(ticket_id, a)) for a in pending]  # verified before anything is sent: no half-published ticket
+    if ref is None:
+        ref = client.create_work_item(ticket)
+        try:
+            tickets.add_external(ticket_id, ref)
+        except Exception as exc:
+            raise IntegrationError(
+                f"the Plane work item WAS created (id {ref.external_id}) but saving its link to ticket {ticket_id} failed: {exc}. "
+                "Do not publish again; add the link by hand or delete the work item in Plane."
+            ) from exc
+    for attachment, data in files:
+        try:
+            asset_id = client.attach_file(ref.external_id, attachment.name, attachment.mime, data)
+            tickets.mark_uploaded(ticket_id, attachment.sha256, asset_id)
+        except Exception as exc:
+            raise IntegrationError(
+                f"the Plane work item exists (id {ref.external_id}) but uploading {attachment.name} failed: {exc}. "
+                f"Run `auto-mate ticket publish {ticket_id}` again to upload the remaining images; the work item is not created twice."
+            ) from exc
     return ref

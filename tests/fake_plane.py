@@ -42,7 +42,7 @@ class FakePlane:
                 self.end_headers()
                 self.wfile.write(payload)
 
-            do_GET = do_POST = _handle
+            do_GET = do_POST = do_PATCH = _handle
 
             def log_message(self, *args: object) -> None:  # keep test output quiet
                 pass
@@ -58,6 +58,43 @@ class FakePlane:
 
     def respond(self, status: int, body: Any = None, headers: dict[str, str] | None = None, delay: float = 0.0) -> None:
         self.script.append((status, {} if body is None else body, headers or {}, delay))
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class FakeStorage:
+    """The file storage a presigned upload points at: records each raw multipart request, replays scripted answers."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[dict[str, str], bytes]] = []
+        self.script: deque[tuple[int, bytes, dict[str, str]]] = deque()
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                outer.requests.append(({k.lower(): v for k, v in self.headers.items()}, self.rfile.read(length)))
+                status, body, headers = outer.script.popleft() if outer.script else (204, b"", {})
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def stop(self) -> None:
         self.server.shutdown()

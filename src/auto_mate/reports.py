@@ -120,6 +120,12 @@ def render_investigation(task: Task, version: int, report: InvestigationReport) 
                     f"  - claim: {_ev(d.claim_evidence)}", f"  - actually: {d.actual}", *(f"  - {_ev(e)}" for e in d.actual_evidence)]  # fmt: skip
     else:
         out += ["_None reported._"]
+    if report.plan.image_notes:
+        out += ["", "## What the ticket images show (the planner's reading: compare it with the images)", ""]
+        if task.ticket_id:
+            out += [f"The images are listed by `auto-mate ticket show {task.ticket_id}`. The implementer cannot see them; it gets only this text.", ""]
+        for n in report.plan.image_notes:
+            out += [f"- `{n.file}`: {n.shows}", f"  - against the code: {n.against_code}"]
     out += ["", "## Impact", "", _table(["area", "impact", "why"], [[a.area, a.level.upper(), a.reason] for a in report.impact])]
     sec = report.security
     out += ["", "## Security assessment", "", f"- **Authorization:** {sec.authorization}", f"- **Input handling and injection:** {sec.input_handling}",

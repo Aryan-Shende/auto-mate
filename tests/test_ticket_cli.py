@@ -12,14 +12,15 @@ import yaml
 from typer.testing import CliRunner
 
 from conftest import plain, run_git
-from fake_plane import FakePlane
-from fakes import FAKE_CLI, FakeExecutor
-from harness import CRITERIA, implement, plan_step, review, write_project_config
+from fake_plane import FakePlane, FakeStorage
+from fakes import FAKE_CLI, FakeExecutor, result
+from harness import CRITERIA, INVESTIGATION, implement, plan_step, review, write_project_config
 from auto_mate import cli
 from auto_mate.home import Home
 from auto_mate.skills import SKILL_NAME, install_skill, packaged_skill
 from auto_mate.tickets import TicketStore
-from test_tickets import BUG, FEATURE
+from test_plane import creds
+from test_tickets import BUG, FEATURE, GIF, PNG, image
 
 runner = CliRunner()
 KEY = "plane_api_abcdef1234567890"
@@ -371,6 +372,146 @@ def test_every_command_the_skill_uses_exists_and_accepts_the_flags_it_documents(
         result = runner.invoke(cli.app, [*parts, "--help"])
         assert result.exit_code == 0, f"skill references `auto-mate {' '.join(parts)}` which does not exist"
     for flag, cmd in (("--dry-run", ["ticket", "publish"]), ("--yes", ["ticket", "publish"]), ("--ticket", ["run"]),
-                      ("--repo", ["ticket", "create"]), ("--repo", ["ticket", "publish"]), ("--repo", ["run"])):  # fmt: skip
+                      ("--repo", ["ticket", "create"]), ("--repo", ["ticket", "publish"]), ("--repo", ["run"]), ("--attach", ["ticket", "create"])):  # fmt: skip
         assert flag in plain(runner.invoke(cli.app, [*cmd, "--help"]).output), (cmd, flag)
-    assert "--repo" in body and "--dry-run" in body and "--yes" in body and "--ticket" in body  # and the skill really uses them
+    assert "--repo" in body and "--dry-run" in body and "--yes" in body and "--ticket" in body and "--attach" in body  # and the skill really uses them
+
+
+# ------------------------------------------------------------ evidence images
+
+
+@pytest.fixture
+def storage():
+    server = FakeStorage()
+    yield server
+    server.stop()
+
+
+def test_create_attaches_images_and_show_lists_them(env, tmp_path):
+    out = ok(env.create(None, "--attach", str(image(tmp_path, "before.png")), "-a", str(image(tmp_path, "after.gif", GIF))))
+    assert "2 image(s)" in out
+    shown = ok(env.invoke("ticket", "show", env.ticket_id(out), "--repo", str(env.repo)))
+    assert "before.png (image/png, " in shown and "after.gif (image/gif, " in shown and "[in Plane]" not in shown
+
+
+def test_a_file_that_is_not_an_image_is_refused_and_no_ticket_is_saved(env, tmp_path):
+    fake = tmp_path / "notes.png"
+    fake.write_text("hello")
+    result = env.create(None, "--attach", str(fake))
+    assert result.exit_code == 1 and "not a PNG, JPEG, GIF or WebP" in result.output
+    assert "No tickets yet" in ok(env.invoke("ticket", "list", "--repo", str(env.repo)))
+
+
+def test_publish_shows_every_image_asks_first_and_a_rerun_uploads_only_what_is_missing(env, plane: FakePlane, storage: FakeStorage, monkeypatch, tmp_path):
+    configure_plane(env, plane)
+    monkeypatch.setenv("PLANE_API_KEY", KEY)
+    tid = env.ticket_id(ok(env.create(None, "--attach", str(image(tmp_path)))))
+    publish = ("ticket", "publish", tid, "--repo", str(env.repo))
+
+    dry = ok(env.invoke(*publish, "--dry-run"))
+    assert "image:    shot.png (image/png, " in dry and "Look at them first" in dry and f"{tid}/attachments" in dry
+    declined = env.invoke(*publish, input="n\n")
+    assert declined.exit_code == 1 and "Send this ticket and its image(s) to Plane?" in declined.output
+    assert plane.requests == [] and storage.requests == []
+
+    plane.respond(201, {"id": "wi-9", "sequence_id": 4})
+    plane.respond(200, creds(storage))
+    storage.script.append((500, b"", {}))
+    failed = env.invoke(*publish, "--yes")
+    assert failed.exit_code == 1 and "work item exists (id wi-9)" in failed.output and "again" in failed.output
+    assert "[in Plane]" not in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))
+
+    again_dry = ok(env.invoke(*publish, "--dry-run"))
+    assert "Plane work item #4 already exists; would upload the images it is missing" in again_dry
+    plane.respond(200, creds(storage, "asset-1"))
+    plane.respond(204, b"")
+    done = ok(env.invoke(*publish, "--yes"))
+    assert "1 image(s) uploaded" in done and KEY not in done
+    assert "shot.png (image/png, " in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo))) and "[in Plane]" in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))
+    assert "already published" in env.invoke(*publish, "--yes").output
+    assert len([r for r in plane.requests if r.method == "POST" and r.path.endswith("/work-items/")]) == 1
+
+
+def evidence_dir(env, tid: str) -> Path:
+    (folder,) = env.home.root.glob(f"projects/*/tickets/{tid}/attachments")
+    return folder.resolve()
+
+
+def plan_noting(*files: str, shows: str = "A table whose first column is Name and whose last column is Designation"):
+    """The planner's reply when it has looked at the given images (named by stored file name) and says what they show."""
+    notes = [{"file": f, "shows": shows, "against_code": "The code agrees: UsersPage.tsx defines that column"} for f in files]
+    return result({**INVESTIGATION, "plan": {**INVESTIGATION["plan"], "image_notes": notes}})
+
+
+def stored_name(env, tid: str) -> str:
+    (name,) = [p.name for p in evidence_dir(env, tid).iterdir()]
+    return name
+
+
+def test_the_planner_gets_the_ticket_images_and_one_read_rule_for_exactly_that_folder(env, tmp_path):
+    tid = env.ticket_id(ok(env.create(None, "--attach", str(image(tmp_path, "evidence.png")))))
+    name = stored_name(env, tid)
+    env.executor = FakeExecutor(plan_noting(name))
+    ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
+    (request,) = env.executor.requests
+    folder = evidence_dir(env, tid)
+    assert f"- {folder / name} (image/png, {len(PNG)} bytes), named 'evidence.png'" in request.prompt
+    assert "Record what you saw in `plan.image_notes`" in request.prompt  # the planner is actually asked for the notes
+    assert [r for r in request.allowed_tools if r.startswith("Read(/")] == [f"Read(/{folder.as_posix()}/**)"]  # `//path` = absolute
+    assert "Read(./**)" in request.allowed_tools and not {"Edit", "Write"} & set(request.tools or [])
+
+
+def test_what_the_images_show_reaches_the_human_at_the_gate_and_the_implementer_through_the_plan(env, tmp_path):
+    tid = env.ticket_id(ok(env.create(None, "--attach", str(image(tmp_path, "evidence.png")))))
+    name = stored_name(env, tid)
+    env.executor = FakeExecutor(plan_noting(name), implement(), review())
+    gate = ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
+    task_id = re.search(r"Task (\d{8}-\d{6}-[0-9a-f]{4})", gate).group(1)
+    shown = ok(env.invoke("plan", "show", task_id, "--repo", str(env.repo)))
+    assert "## What the ticket images show" in shown and f"`{name}`: A table whose first column is Name" in shown
+    assert "against the code: The code agrees" in shown and f"auto-mate ticket show {tid}" in shown
+    assert "Images (in " in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))  # where the human can look
+    ok(env.invoke("plan", "approve", task_id, "--repo", str(env.repo), "--yes"))
+    implementer = env.executor.requests[1]
+    assert implementer.role.value == "implementer"
+    assert "A table whose first column is Name" in implementer.prompt  # the plan JSON carries the note
+    assert "You cannot see the images" in implementer.prompt
+    assert not any(r.startswith("Read(/") for r in implementer.allowed_tools) and "ticket_attachments" not in implementer.prompt
+
+
+def test_a_plan_that_skips_an_image_is_sent_back_once_and_then_accepted(env, tmp_path):
+    tid = env.ticket_id(ok(env.create(None, "--attach", str(image(tmp_path)))))
+    env.executor = FakeExecutor(plan_step(), plan_noting(stored_name(env, tid)))  # first reply says nothing about the image
+    ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
+    first, second = env.executor.requests
+    assert "plan.image_notes has no note for the ticket image" in second.prompt  # the platform told it exactly what was missing
+    assert [r for r in second.allowed_tools if r.startswith("Read(/")]  # and the repair still has the same read rule
+
+
+def test_a_plan_that_never_describes_the_image_fails_instead_of_going_ahead(env, tmp_path):
+    ok(env.create(None, "--attach", str(image(tmp_path))))
+    tid = env.ticket_id(ok(env.invoke("ticket", "list", "--repo", str(env.repo))))
+    env.executor = FakeExecutor(plan_step(), plan_step())
+    result_ = env.invoke("run", "--ticket", tid, "--repo", str(env.repo))
+    assert result_.exit_code == 1 and "plan.image_notes" in result_.output
+    assert "awaiting plan approval" not in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))  # nothing reached the human gate
+
+
+def test_a_ticket_without_images_and_a_plain_task_give_the_planner_nothing_extra(env):
+    tid = env.ticket_id(ok(env.create()))
+    env.executor = FakeExecutor(plan_step())
+    ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
+    env.executor = FakeExecutor(plan_step())
+    ok(env.invoke("run", "--task", "Do a thing nobody asked for", "-c", "It works as described", "--repo", str(env.repo)))
+    assert not any(r.startswith("Read(/") for r in env.executor.requests[0].allowed_tools)
+    assert "(none)" in env.executor.requests[0].prompt
+
+
+def test_an_image_changed_after_the_ticket_was_made_stops_the_run_before_any_agent_sees_it(env, tmp_path):
+    tid = env.ticket_id(ok(env.create(None, "--attach", str(image(tmp_path)))))
+    folder = evidence_dir(env, tid)
+    (next(folder.iterdir())).write_bytes(PNG[:-1] + b"X")
+    env.executor = FakeExecutor(plan_step())
+    result = env.invoke("run", "--ticket", tid, "--repo", str(env.repo))
+    assert result.exit_code == 1 and "missing or was changed" in result.output
+    assert env.executor.requests == []  # fails closed: the planner never ran

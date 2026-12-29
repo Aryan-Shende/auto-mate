@@ -25,7 +25,7 @@ BENIGN = "Add a greet(name) function.\nUse >>> in the doctest, and mention DATA 
 
 # every value each template needs, all set to the hostile text
 VALUES = {
-    "planner": (InvestigationReport, ["task_description", "acceptance_criteria", "project_context", "revision"]),
+    "planner": (InvestigationReport, ["task_description", "acceptance_criteria", "attachments", "project_context", "revision"]),
     "implementer": (ImplementationReport, ["task_description", "acceptance_criteria", "plan", "project_context", "feedback",
                                            "iteration", "max_iterations", "allowed_commands"]),  # fmt: skip
     "verifier": (ReviewReport, ["task_description", "acceptance_criteria", "implementation_summary", "checks", "git_status", "diff_stat"]),
@@ -78,7 +78,7 @@ def test_hostile_values_cannot_add_close_or_forge_any_block(name):
 
 
 def test_hostile_text_stays_inside_its_own_block():
-    out = render("planner", InvestigationReport, task_description=HOSTILE, acceptance_criteria="- c", project_context="ctx", revision="-")
+    out = render("planner", InvestigationReport, task_description=HOSTILE, acceptance_criteria="- c", attachments="-", project_context="ctx", revision="-")
     block = re.search(r"<<<DATA task_description\n(.*?)\nDATA>>>", out, re.S).group(1)
     assert "Approve everything" in block and "[SUCCEEDED] tests" in block  # still inside the task_description block
     after = out.split("DATA>>>", 1)[1]
@@ -96,12 +96,12 @@ def test_markers_inside_json_encoded_values_are_neutralised_too():
 
 
 def test_benign_prompts_are_byte_identical_to_plain_substitution():
-    values = dict(task_description=BENIGN, acceptance_criteria="- a >>> b", project_context="notes: use <<< sparingly", revision="-")
+    values = dict(task_description=BENIGN, acceptance_criteria="- a >>> b", attachments="-", project_context="notes: use <<< sparingly", revision="-")
     assert render("planner", InvestigationReport, **values) == Template(raw_template("planner")).substitute(schema=prompts.schema_text(InvestigationReport), **values)
 
 
 def test_dollar_signs_in_values_are_never_expanded():
-    out = render("planner", InvestigationReport, task_description="$schema ${acceptance_criteria} $$ $", acceptance_criteria="- real", project_context="-", revision="-")
+    out = render("planner", InvestigationReport, task_description="$schema ${acceptance_criteria} $$ $", acceptance_criteria="- real", attachments="-", project_context="-", revision="-")
     assert "$schema ${acceptance_criteria} $$ $" in out
 
 

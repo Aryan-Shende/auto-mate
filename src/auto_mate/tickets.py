@@ -8,10 +8,15 @@ derived from the tasks that reference it, so the two can never disagree.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import secrets
+import shutil
+import stat
 import tempfile
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -23,8 +28,14 @@ from auto_mate.models import Model, Task, TaskStatus, utcnow
 
 Kind = Literal["feature", "bug"]
 Priority = Literal["urgent", "high", "medium", "low", "none"]
+ImageMime = Literal["image/png", "image/jpeg", "image/gif", "image/webp"]
 
 _MIN_ITEM = 5
+MAX_IMAGES = 5
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # Plane's default upload limit
+# What a file IS is decided by its first bytes, never its name. SVG is deliberately absent: it can carry script.
+_IMAGE_MAGIC: tuple[tuple[bytes, ImageMime, str], ...] = ((b"\x89PNG\r\n\x1a\n", "image/png", ".png"), (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+                (b"GIF87a", "image/gif", ".gif"), (b"GIF89a", "image/gif", ".gif"))  # fmt: skip
 
 
 def _clean_items(items: list[str], field: str) -> list[str]:
@@ -95,10 +106,23 @@ class ExternalRef(Model):
     published_at: datetime = Field(default_factory=utcnow)
 
 
+class Attachment(Model):
+    """An evidence image kept with the ticket. `file` is generated from the content hash (never taken from the user, so
+    it cannot name another path); `name` is display-only."""
+
+    file: str = Field(pattern=r"^[0-9a-f]{16}\.(png|jpg|gif|webp)$")
+    name: str = Field(max_length=80)
+    mime: ImageMime
+    size: int = Field(gt=0, le=MAX_IMAGE_BYTES)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    plane_asset_id: str | None = None  # set once Plane has the file, so a retry never uploads it twice
+
+
 class Ticket(TicketDraft):
     ticket_id: str
     created_at: datetime = Field(default_factory=utcnow)
     external: list[ExternalRef] = Field(default_factory=list)
+    attachments: list[Attachment] = Field(default_factory=list)
 
     def task_description(self) -> str:
         """Text the loop receives as the task. The first line is the title (it becomes the commit subject)."""
@@ -129,6 +153,46 @@ def parse_draft(raw: str) -> TicketDraft:
         raise ConfigError("invalid ticket:\n" + "\n".join(problems)) from exc
 
 
+def sniff_image(data: bytes) -> tuple[ImageMime, str] | None:
+    """(mime, extension) of a supported image, judged by content only."""
+    for magic, mime, ext in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return mime, ext
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return None
+
+
+def _load_images(paths: Sequence[Path]) -> list[tuple[Attachment, bytes]]:
+    """Validate every image before anything is written. A file that is not a real image is refused even if the user named it."""
+    if len(paths) > MAX_IMAGES:
+        raise ConfigError(f"at most {MAX_IMAGES} images can be attached to a ticket, got {len(paths)}")
+    loaded: list[tuple[Attachment, bytes]] = []
+    seen: set[str] = set()
+    for path in paths:
+        try:
+            resolved = path.expanduser().resolve(strict=True)
+            if not resolved.is_file():
+                raise ConfigError(f"{path} is not a regular file")
+            with resolved.open("rb") as fh:
+                data = fh.read(MAX_IMAGE_BYTES + 1)
+        except OSError as exc:
+            raise ConfigError(f"cannot read image {path}: {exc.strerror or exc}") from exc
+        if len(data) > MAX_IMAGE_BYTES:
+            raise ConfigError(f"{path} is larger than the {MAX_IMAGE_BYTES // (1024 * 1024)} MB limit for a ticket image")
+        kind = sniff_image(data)
+        if kind is None:
+            raise ConfigError(f"{path} is not a PNG, JPEG, GIF or WebP image (judged by its content, not its name)")
+        digest = hashlib.sha256(data).hexdigest()
+        if digest in seen:
+            raise ConfigError(f"{path} is the same image as another --attach")
+        seen.add(digest)
+        mime, ext = kind
+        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", resolved.stem).strip("._")[:60] or "image"
+        loaded.append((Attachment(file=f"{digest[:16]}{ext}", name=f"{stem}{ext}", mime=mime, size=len(data), sha256=digest), data))
+    return loaded
+
+
 class TicketStore:
     def __init__(self, directory: Path) -> None:
         self.dir = directory
@@ -155,13 +219,49 @@ class TicketStore:
             Path(tmp).unlink(missing_ok=True)
             raise
 
-    def create(self, draft: TicketDraft) -> Ticket:
+    def attachments_dir(self, ticket_id: str) -> Path:
+        self._path(ticket_id)  # validates the id
+        return self.dir / ticket_id / "attachments"
+
+    def create(self, draft: TicketDraft, images: Sequence[Path] = ()) -> Ticket:
+        loaded = _load_images(images)
         ticket_id = new_ticket_id()
         while self.exists(ticket_id):
             ticket_id = new_ticket_id()
-        ticket = Ticket(ticket_id=ticket_id, **draft.model_dump())
-        self._write(ticket)
+        ticket = Ticket(ticket_id=ticket_id, attachments=[a for a, _ in loaded], **draft.model_dump())
+        try:
+            if loaded:
+                folder = self.attachments_dir(ticket_id)
+                folder.mkdir(parents=True, mode=0o700)
+                for attachment, data in loaded:
+                    target = folder / attachment.file
+                    target.write_bytes(data)
+                    target.chmod(0o600)
+            self._write(ticket)  # last: a ticket file only ever points at images that are already in place
+        except BaseException:
+            shutil.rmtree(self.dir / ticket_id, ignore_errors=True)
+            raise
         return ticket
+
+    def read_attachment(self, ticket_id: str, attachment: Attachment) -> bytes:
+        """The stored bytes, re-checked at the moment of use: a regular file (not a link) with the recorded size and hash.
+        Anything else fails closed, because these bytes go to Plane and in front of an agent."""
+        path = self.attachments_dir(ticket_id) / attachment.file
+        try:
+            ok = stat.S_ISREG(path.lstat().st_mode)
+            data = path.read_bytes() if ok else b""
+        except OSError:
+            ok, data = False, b""
+        if not ok or len(data) != attachment.size or hashlib.sha256(data).hexdigest() != attachment.sha256:
+            raise ConfigError(f"image {attachment.name} of ticket {ticket_id} is missing or was changed after the ticket was created ({path})")
+        return data
+
+    def mark_uploaded(self, ticket_id: str, sha256: str, asset_id: str) -> Ticket:
+        ticket = self.get(ticket_id)
+        items = [a.model_copy(update={"plane_asset_id": asset_id}) if a.sha256 == sha256 else a for a in ticket.attachments]
+        updated = ticket.model_copy(update={"attachments": items})
+        self._write(updated)
+        return updated
 
     def get(self, ticket_id: str) -> Ticket:
         path = self._path(ticket_id)

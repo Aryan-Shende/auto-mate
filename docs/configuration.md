@@ -175,6 +175,10 @@ integrations:
 - `auto-mate doctor` makes one read-only `GET` of the project's work items when Plane is configured.
 - Redirects are never followed, because HTTP clients forward custom headers (your key) to the redirect target.
 - Plane's limit is 60 requests/minute per key; a 429 is reported with the reset time and is not retried.
+- **Images** are uploaded with Plane's three-step attachment flow (credentials, storage, mark uploaded). The key needs
+  Plane's attachments scope (`projects.work_items.attachments:write`) as well as `projects.work_items:write`. Plane
+  names the storage address: it must be https (plain http only for localhost), gets no API key and may not redirect.
+  A self-hosted Plane whose file storage is plain http is therefore refused, with a message saying so.
 
 ## Tickets
 
@@ -183,3 +187,9 @@ integrations:
 `out_of_scope`, `constraints`, `affected_areas`, `priority` (`urgent|high|medium|low|none`). A `bug` additionally
 requires `repro_steps`, `expected_behavior` and `actual_behavior`. Tickets live in
 `~/.auto-mate/projects/<slug>/tickets/<id>.json`; they are plain text, so keep secrets out of them.
+
+Evidence images are not part of the JSON: pass them as `auto-mate ticket create --attach FILE` (repeatable). At most 5,
+5 MB each, PNG, JPEG, GIF or WebP, judged by content rather than file name. Each is copied to
+`tickets/<id>/attachments/<hash>.<ext>` (mode 600) and recorded on the ticket with its size and sha256. The files are
+kept exactly as given, including metadata such as GPS or device information in a photo, and a screenshot can show
+personal data or secrets that no text redaction can see: check them before you publish.

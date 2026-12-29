@@ -174,6 +174,27 @@ def test_file_tools_are_scoped_to_the_worktree_never_bare(cfg):
     assert {"Read", "Edit", "Write", "Grep", "Glob", "Bash"} <= set(policy.offered)  # Grep/Glob exist; Read(./**) governs them
 
 
+def test_a_read_directory_adds_exactly_one_absolute_read_rule_and_nothing_else(cfg, tmp_path):
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+    base = tools_for(AgentRole.PLANNER, cfg)
+    granted = tools_for(AgentRole.PLANNER, cfg, folder)
+    assert [r for r in granted.allow if r not in base.allow] == [f"Read(/{folder.resolve().as_posix()}/**)"]
+    assert granted.allow[-1] != "Read" and (granted.offered, granted.deny) == (base.offered, base.deny)
+    assert tools_for(AgentRole.IMPLEMENTER, cfg).allow == tools_for(AgentRole.IMPLEMENTER, cfg, None).allow  # asking for none changes nothing
+
+
+def test_a_read_directory_is_refused_if_its_path_would_act_as_a_pattern(cfg, tmp_path):
+    for bad in ("a*b", "a?b", "a[b", "a]b", "a{b", "a}b", "a\\b"):
+        with pytest.raises(ConfigError, match="special in permission rules"):
+            tools_for(AgentRole.PLANNER, cfg, tmp_path / bad)
+
+
+def test_a_read_directory_is_not_granted_to_a_role_without_read(cfg, tmp_path):
+    cfg.permissions.planner.allowed_tools = [t for t in cfg.permissions.planner.allowed_tools if t != "Read"]
+    assert not any(r.startswith("Read(/") for r in tools_for(AgentRole.PLANNER, cfg, tmp_path).allow)
+
+
 def test_implementer_may_run_the_configured_checks_and_never_git_writes(cfg):
     policy = tools_for(AgentRole.IMPLEMENTER, cfg)
     assert {"Bash(pytest -q)", "Bash(pytest -q *)"} <= set(policy.allow)

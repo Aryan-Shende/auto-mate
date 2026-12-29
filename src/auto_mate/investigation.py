@@ -55,6 +55,15 @@ def _blob(repo: Path, base_sha: str, path: str) -> str | None:
     return git.git(["show", spec], repo, check=False)
 
 
+def verify_image_notes(report: InvestigationReport, files: list[str]) -> list[str]:
+    """Every ticket image gets exactly one note, and no note names an image that was not listed. Empty means it checks out."""
+    named = [n.file for n in report.plan.image_notes]
+    problems = [f"plan.image_notes has no note for the ticket image {f!r}" for f in files if f not in named]
+    problems += [f"plan.image_notes names {f!r}, which is not a listed ticket image" for f in dict.fromkeys(named) if f not in files]
+    problems += [f"plan.image_notes has more than one note for {f!r}" for f in dict.fromkeys(named) if named.count(f) > 1]
+    return problems
+
+
 def verify_evidence(report: InvestigationReport, repo: Path, base_sha: str) -> list[str]:
     """Every problem found, most useful first; empty means every citation checks out."""
     problems: list[str] = []
