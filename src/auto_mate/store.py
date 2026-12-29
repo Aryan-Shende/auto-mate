@@ -17,6 +17,7 @@ from auto_mate.errors import NotFoundError
 from auto_mate.models import (
     AgentExecution,
     AgentRole,
+    Approval,
     Iteration,
     RunStatus,
     Task,
@@ -80,6 +81,15 @@ CREATE TABLE IF NOT EXISTS verification_results (
     status TEXT NOT NULL,
     exit_code INTEGER,
     output_reference TEXT
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    approval_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    decision TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    approver TEXT NOT NULL,
+    interactive INTEGER,
+    at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS transitions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -282,6 +292,14 @@ class Store:
             "SELECT COALESCE(SUM(cost_usd), 0) FROM agent_executions WHERE task_id = ?", (task_id,)
         ).fetchone()
         return float(row[0])
+
+    # -------------------------------------------------------------- approvals
+
+    def add_approval(self, approval: Approval) -> None:
+        self._insert("approvals", _row_values(approval, skip=("approval_id",)))
+
+    def list_approvals(self, task_id: str) -> list[Approval]:
+        return [_decode(Approval, r) for r in self._db.execute("SELECT * FROM approvals WHERE task_id = ? ORDER BY approval_id", (task_id,))]
 
     # ----------------------------------------------------------- verification
 

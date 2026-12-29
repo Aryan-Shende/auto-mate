@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from auto_mate.evaluation import failed_tests
 from auto_mate.models import (
     AgentExecution,
+    Approval,
     Evaluation,
     Evidence,
     ImplementationReport,
@@ -169,9 +170,17 @@ def _approval_text(task: Task) -> str:
             return f"**No approval requested.** Task is {task.status.value}: {task.failure_reason or 'see history'}."
 
 
+def describe_origin(interactive: bool | None) -> str:
+    return "" if interactive is None else " (from a terminal)" if interactive else " (NOT from a terminal: a script or another program ran the command)"
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())[:200]
+
+
 def render_final_report(
     task: Task, plan: Plan | None, views: list[IterationView], executions: list[AgentExecution],
-    investigation: InvestigationReport | None = None,
+    investigation: InvestigationReport | None = None, approvals: list[Approval] | None = None,
 ) -> str:
     last = views[-1] if views else None
     ev = last.evaluation if last else None
@@ -193,6 +202,9 @@ def render_final_report(
                 f"- Revisions or scope extensions: {task.plan_version - 1}", f"- Full report: `investigation-v{task.plan_version}.md`"]  # fmt: skip
     else:
         out += ["_No investigation was recorded (the task predates plan approval or failed before one existed)._"]
+    out += ["", "## Human decisions", ""]
+    out += [f"- {_when(a.at)}: {a.decision.replace('_', ' ')} by {a.approver}{describe_origin(a.interactive)}: {_one_line(a.detail)}" for a in approvals or []]
+    out += [] if approvals else ["_None recorded (none yet, or the task predates the record)._"]
     out += ["", "## Implementation summary", ""]
     out += [last.claims.summary if last and last.claims else "_No implementation report was produced._"]
     if plan:

@@ -216,6 +216,27 @@ class VerificationResult(Model):
     output_reference: str | None = None
 
 
+class Approver(Model):
+    """Who made a human decision, as the operating system reports it. A record, not proof: whoever can run the CLI as this
+    user can make the same call, but a decision made by something that was not a terminal says so."""
+
+    name: str = "unknown"
+    interactive: bool | None = None  # True: a person at a terminal. False: something else ran the command. None: not known.
+
+
+ApprovalDecision = Literal["plan_approved", "plan_rejected", "plan_revised", "result_approved", "result_rejected"]
+
+
+class Approval(Model):
+    approval_id: int | None = None
+    task_id: str
+    decision: ApprovalDecision
+    detail: str  # what was decided on: the plan version and hash, the result's iteration, or the stated reason
+    approver: str
+    interactive: bool | None = None
+    at: datetime = Field(default_factory=utcnow)
+
+
 class Transition(Model):
     task_id: str
     from_status: TaskStatus | None

@@ -14,7 +14,7 @@ from auto_mate.errors import ConfigError
 from auto_mate.evals.corpus import CorpusTask
 from auto_mate.executors.base import ExecutionRequest, ExecutionResult, Executor
 from auto_mate.home import Home
-from auto_mate.models import AgentExecution, AgentRole, RunStatus, TaskStatus, Tier
+from auto_mate.models import AgentExecution, AgentRole, Approver, RunStatus, TaskStatus, Tier
 from auto_mate.orchestrator import Orchestrator
 from auto_mate.permissions import tools_for
 from auto_mate.redact import redact
@@ -164,7 +164,7 @@ def _auto_mate(ctx: Context) -> Attempt:
         current = orchestrator.run(created.task_id)
         approvals = 0
         while current.status is TaskStatus.AWAITING_PLAN_APPROVAL and approvals <= MAX_SCOPE_EXTENSIONS:  # the plan, then any extensions
-            current = orchestrator.approve_plan(current.task_id)
+            current = orchestrator.approve_plan(current.task_id, Approver(name="eval-autopilot", interactive=False))  # the record says who decided
             approvals += 1
         return Attempt(
             Path(current.worktree_path or ctx.workdir), current.current_iteration,

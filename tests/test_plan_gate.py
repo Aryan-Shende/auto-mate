@@ -423,6 +423,9 @@ def test_the_human_can_approve_the_extension_and_the_run_continues_without_a_new
     done = orch.approve_plan(stopped.task_id)
     assert done.status is S.AWAITING_APPROVAL and ex.roles == ["planner", "implementer", "verifier"]
     assert done.plan_version == 2 and done.plan_approved_at is not None and done.plan_hash != stopped.plan_hash
+    first, second = orch.store.list_approvals(done.task_id)  # both approvals are on record, and the second says it widened the scope
+    assert first.detail.startswith("plan v1 sha256:") and "scope extension" not in first.detail
+    assert second.detail == f"plan v2 sha256:{done.plan_hash[:16]}; scope extension"
     v2 = InvestigationReport.model_validate_json((td(orch, done.task_id) / "investigation-v2.json").read_text())
     assert "other.py" in v2.files_in_scope and "other.py" not in REPORT_OBJ.files_in_scope  # a new, larger, approved scope
     [it] = orch.store.list_iterations(done.task_id)

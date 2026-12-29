@@ -217,3 +217,9 @@ Not verified: any live run. The harness has only run against a scripted engine, 
 three toy tasks could not support one anyway. A headless ultracode arm is not built: its keyword does not start a workflow
 from `claude -p`, and `--effort ultracode` headless is unprobed.
 
+## Feature: who decided (branch `feat/approver-record`, stacked on `feat/eval-harness`)
+
+- Human decisions are now recorded with who made them (the account the OS reports) and whether a terminal was attached, in a new
+  `approvals` table, shown by `task show` and in the final report. Checked: an older release still reads a database that has
+  approval rows. Not mitigated, only made visible: anything running as the user can call the CLI.
+

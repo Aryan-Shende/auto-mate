@@ -289,6 +289,7 @@ scripted (`tests/fakes.py`). See [docs/progress.md](docs/progress.md) for the bu
 ## Known limitations
 
 - **Not an OS sandbox.** Confinement is enforced by Claude Code's permission layer and is only as strong as it is (re-verify after CLI upgrades). Commands you configure as checks run with your user's privileges, like your own test suite.
+- **Approvals are a record, not proof.** Every human decision (plan approved, rejected or revised; result approved or rejected) is stored with the account the operating system reports, what was decided on (plan version and hash) and whether a terminal was attached, and `task show` and the final report list them. Anything that can run the CLI as you can make the same call, so a decision made by a script says "NOT from a terminal" instead of being impossible.
 - Checks run in a **fresh worktree**: untracked/ignored files (`.venv`, `node_modules`, `.env`) are not copied. Use checks that install what they need (`uv run ...`, or an `npm ci` check before `npm test`).
 - Anything untracked and not ignored counts as a change, so repos must `.gitignore` build artifacts.
 - Failing-test extraction understands pytest-style summaries; other frameworks get the raw output tail as feedback.

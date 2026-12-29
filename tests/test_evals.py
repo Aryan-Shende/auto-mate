@@ -26,6 +26,7 @@ from auto_mate.evals.report import RunResult, charged, load_results, render, wil
 from auto_mate.evals.runner import run_eval
 from auto_mate.models import AgentExecution, AgentRole, ModelTokens, Tier, Usage
 from auto_mate.permissions import tools_for
+from auto_mate.store import Store
 
 SHIPPED = Path(__file__).resolve().parents[1] / "evals" / "corpus"
 HIDDEN_TEST = "from pkg.greet import greet\n\n\ndef test_hidden():\n    assert greet('Grace') == 'Hello, Grace'\n"
@@ -264,6 +265,11 @@ def test_the_loop_arm_runs_the_real_orchestrator_in_a_fresh_home_with_the_gates_
     assert [c.agent_role for c in ctx.calls] == [AgentRole.PLANNER, AgentRole.IMPLEMENTER, AgentRole.VERIFIER]
     assert (ctx.scratch / "home").is_dir() and attempt.workdir != ctx.workdir  # graded in the task's own worktree
     assert logging.getLogger("auto_mate").level == logging.ERROR  # the loop's timeline would drown the report
+    (db,) = (ctx.scratch / "home" / "projects").glob("*/loop.db")
+    store = Store(db)
+    decided = [(a.decision, a.approver, a.interactive) for t in store.list_tasks() for a in store.list_approvals(t.task_id)]
+    assert decided == [("plan_approved", "eval-autopilot", False)]  # the record says the harness, not a person, approved
+    store.close()
     assert grade(ctx.task, attempt.workdir, tmp_path / "g").resolved
 
 

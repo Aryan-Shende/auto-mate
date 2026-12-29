@@ -63,6 +63,19 @@ repair attempt, so there is nothing to verify. Terminal states cannot re-enter a
 the explicit `resume` recovery, which is only legal from `FAILED` into an active phase. Every transition is
 persisted with a timestamp and reason in the `transitions` table.
 
+## Who decided
+
+Each human decision is a row in the `approvals` table (plan approved, rejected or revised; result approved or rejected): who, what
+it was about (the plan version and its hash, or the result's iteration), the reason when there is one, when, and whether a
+terminal was attached. The name is the account the operating system reports (`pwd`), never the `USER` variable, which anyone can
+set. "Interactive" means both ends of the CLI were a terminal, so a script, or a test the agent wrote, that calls
+`auto-mate approve --yes` is recorded as such. It is a record and not authentication: whoever can run the CLI as this user can make
+the same call, and the platform cannot tell a person from a determined script, only whether a terminal was involved.
+
+The record is a separate table on purpose. `CREATE TABLE IF NOT EXISTS` gives older databases the table when they are opened, and
+an older release never reads it, so (unlike the token columns) it does not stop an older install from reading the database; this
+was checked against the previous release. The evaluation harness plays the human and records itself as `eval-autopilot`.
+
 ## The plan gate
 
 1. `run` creates the worktree and starts the planner as a **read-only investigator** (the same permissions as before).

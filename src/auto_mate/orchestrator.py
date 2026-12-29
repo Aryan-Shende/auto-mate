@@ -43,7 +43,10 @@ from auto_mate.loop import Action, Decision, LoopController
 from auto_mate.models import (
     AgentExecution,
     AgentRole,
+    Approval,
+    ApprovalDecision,
     ApprovalStatus,
+    Approver,
     Effort,
     Evaluation,
     Feedback,
@@ -161,6 +164,10 @@ class Orchestrator:
 
     # ------------------------------------------------------------- helpers
 
+    def _record(self, task_id: str, decision: ApprovalDecision, detail: str, who: Approver | None) -> None:
+        who = who or Approver()
+        self.store.add_approval(Approval(task_id=task_id, decision=decision, detail=detail[:500], approver=who.name, interactive=who.interactive))
+
     def _task_dir(self, task_id: str) -> Path:
         return self.session.project.task_dir(self.cfg, task_id)
 
@@ -206,7 +213,8 @@ class Orchestrator:
         reports.write_task(task_dir, task)
         investigation = reports.load_model(reports.investigation_json(task_dir, task.plan_version), InvestigationReport) if task.plan_version else None
         text = reports.render_final_report(
-            task, reports.load_model(task_dir / "plan.json", Plan), self._views(task_id), self.store.list_executions(task_id), investigation
+            task, reports.load_model(task_dir / "plan.json", Plan), self._views(task_id), self.store.list_executions(task_id), investigation,
+            self.store.list_approvals(task_id),
         )
         return reports.write_final_report(task_dir, text)
 
@@ -553,7 +561,7 @@ class Orchestrator:
             run.task.task_id, TaskStatus.AWAITING_PLAN_APPROVAL, f"iteration {number}: implementer reported {what}", plan_approved_at=None
         )  # approval is withdrawn: the approved plan no longer covers the work in the worktree
 
-    def approve_plan(self, task_id: str) -> Task:
+    def approve_plan(self, task_id: str, approver: Approver | None = None) -> Task:
         """A human approves exactly the investigation they were shown (by hash); then the loop runs in this process."""
         task = self.store.get_task(task_id)
         report, _ = self._proposed(task)
@@ -586,9 +594,11 @@ class Orchestrator:
         approved_plan = report.plan.model_copy(update={"acceptance_criteria": criteria})
         reports.write_model(self._task_dir(task_id) / "plan.json", approved_plan)
         self.store.update_task(task_id, plan_approved_at=utcnow(), **fields)
-        return self._drive(self.store.get_task(task_id), begin)
+        approved = self.store.get_task(task_id)
+        self._record(task_id, "plan_approved", f"plan v{approved.plan_version} sha256:{(approved.plan_hash or '')[:16]}" + ("; scope extension" if came_from is TaskStatus.IMPLEMENTING else ""), approver)
+        return self._drive(approved, begin)
 
-    def reject_plan(self, task_id: str, reason: str) -> Task:
+    def reject_plan(self, task_id: str, reason: str, approver: Approver | None = None) -> Task:
         task = self.store.get_task(task_id)
         self._proposed(task)
         why = f"plan rejected by human: {reason}"
@@ -596,10 +606,11 @@ class Orchestrator:
             task_id, TaskStatus.CANCELLED, why, failure_class=FailureClass.USER_CANCELLATION.value, failure_reason=why,
             final_result=self._final_result(task, TaskStatus.CANCELLED),
         )  # fmt: skip
+        self._record(task_id, "plan_rejected", reason, approver)
         self.write_reports(task_id)
         return task
 
-    def revise_plan(self, task_id: str, feedback: str) -> Task:
+    def revise_plan(self, task_id: str, feedback: str, approver: Approver | None = None) -> Task:
         """Ask the planner to investigate again with the human's feedback; ends at the gate again, as a new version."""
         feedback = feedback.strip()
         if not 1 <= len(feedback) <= 2000:
@@ -614,11 +625,12 @@ class Orchestrator:
                 f"and reported: {request.reasons or 'nothing further'}. The worktree holds that in-progress work; describe and cite the ORIGINAL "
                 f"code at commit {task.base_sha} (read it with `git show {task.base_sha}:<path>`), and plan to include what is genuinely needed."
             )
+        self._record(task_id, "plan_revised", feedback, approver)
         return self._drive(task, "plan", revision=note)
 
     # ------------------------------------------------------- human decisions
 
-    def approve(self, task_id: str, *, commit: bool = False, message: str | None = None) -> Task:
+    def approve(self, task_id: str, *, commit: bool = False, message: str | None = None, approver: Approver | None = None) -> Task:
         task = self.store.get_task(task_id)
         if task.status is not TaskStatus.AWAITING_APPROVAL:
             raise InvalidTransition(f"task {task_id} is {task.status.value}; only a task awaiting approval can be approved")
@@ -632,10 +644,11 @@ class Orchestrator:
             task_id, TaskStatus.COMPLETED, "approved by human", approval_status=ApprovalStatus.APPROVED,
             committed_sha=sha, final_result=self._final_result(task, TaskStatus.COMPLETED),
         )  # fmt: skip
+        self._record(task_id, "result_approved", f"result after iteration {task.current_iteration}; plan v{task.plan_version} sha256:{(task.plan_hash or '')[:16]}; " + (f"committed {sha[:10]}" if sha else "not committed"), approver)
         self.write_reports(task_id)
         return task
 
-    def reject(self, task_id: str, reason: str) -> Task:
+    def reject(self, task_id: str, reason: str, approver: Approver | None = None) -> Task:
         task = self.store.get_task(task_id)
         if task.status is not TaskStatus.AWAITING_APPROVAL:
             raise InvalidTransition(f"task {task_id} is {task.status.value}; only a task awaiting approval can be rejected")
@@ -644,6 +657,7 @@ class Orchestrator:
             failure_class=FailureClass.USER_CANCELLATION.value, failure_reason=f"rejected by human: {reason}",
             final_result=self._final_result(task, TaskStatus.CANCELLED),
         )  # fmt: skip
+        self._record(task_id, "result_rejected", reason, approver)
         self.write_reports(task_id)
         return task
 

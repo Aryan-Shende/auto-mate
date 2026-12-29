@@ -373,3 +373,32 @@ def test_a_repaired_reply_is_labelled_in_task_show_and_counted_in_stats(env, git
     assert "planner (repair)" in ok(env.invoke("task", "show", tid, "--repo", str(git_repo)))
     out = plain(ok(env.invoke("stats", "--repo", str(git_repo))))
     assert "2 model call(s), 1 repair(s)" in out and "2 of 2 call(s) reported no tokens" in out
+
+
+# ------------------------------------------------------------------ who decided
+
+
+def test_the_cli_records_who_decided_and_shows_it_in_task_show_and_the_report(env, git_repo):
+    import os
+    import pwd
+
+    env.use(plan_step(), implement(), review())
+    tid = env.reach_approval()  # approves the plan with --yes, as a script would
+    ok(env.invoke("approve", tid, "--repo", str(git_repo), "--yes"))
+    show = plain(ok(env.invoke("task", "show", tid, "--repo", str(git_repo))))
+    me = pwd.getpwuid(os.getuid()).pw_name
+    rows = [line for line in show.splitlines() if "plan approved" in line or "result approved" in line]
+    assert "Human decisions:" in show and len(rows) == 2
+    assert all(f"{me} (NOT from a terminal" in row for row in rows)  # each decision, on its own row (the name is also in the paths above)
+    assert "## Human decisions" in ok(env.invoke("report", tid, "--repo", str(git_repo)))
+
+
+def test_rejecting_a_plan_from_the_cli_is_recorded_with_the_reason(env, git_repo):
+    env.use(plan_step())
+    env.last = ok(env.run())
+    tid = env.task_id()
+    ok(env.invoke("plan", "reject", tid, "--reason", "too broad for one change", "--repo", str(git_repo)))
+    show = plain(ok(env.invoke("task", "show", tid, "--repo", str(git_repo))))
+    rows = [line for line in show.splitlines() if "plan rejected" in line and "(NOT from a terminal" in line]  # the decision's own row
+    assert len(rows) == 1 and "too broad for one change" in rows[0]
+

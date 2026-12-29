@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import functools
 import json
+import os
+import pwd
 import re
 import shutil
 import sys
@@ -21,7 +23,7 @@ from auto_mate.executors.base import Executor
 from auto_mate.executors.claude import ClaudeCodeExecutor
 from auto_mate.home import ENV_HOME, Home, Project
 from auto_mate.locks import is_locked
-from auto_mate.models import AgentExecution, AgentRole, Task, TaskStatus
+from auto_mate.models import AgentExecution, AgentRole, Approver, Task, TaskStatus
 from auto_mate.orchestrator import Orchestrator
 from auto_mate.session import Session, open_session
 from auto_mate.smoke import run_smoke
@@ -187,6 +189,16 @@ def _safe(text: object) -> str:
     return strip_control(str(text))
 
 
+def _approver() -> Approver:
+    """Who is making this decision. The name is the account the operating system reports, not the USER variable, which anyone can
+    set. A decision is "interactive" only when a terminal is attached, so a script that calls this CLI says so in the record."""
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        name = f"uid {os.getuid()}"
+    return Approver(name=name, interactive=sys.stdin.isatty() and sys.stdout.isatty())
+
+
 def _foreground(session: Session, task_id: str, call: Callable[[], Task]) -> NoReturn:
     """Run a step of the loop in this terminal; Ctrl-C leaves the task recorded as interrupted and resumable."""
     try:
@@ -299,6 +311,10 @@ def task_show(ctx: typer.Context, task_id: str, repo: RepoOpt = None) -> None:
     typer.echo(f"  iteration {t.current_iteration}/{t.maximum_iterations}  approval: {t.approval_status.value}  created {_when(t.created_at)}")
     if t.failure_reason:
         typer.echo(f"  {t.failure_class}: {_safe(t.failure_reason)}")
+    decisions = session.store.list_approvals(task_id)
+    if decisions:
+        typer.echo("\nHuman decisions:\n" + _table(["when", "decision", "by", "detail"],
+            [[_when(a.at), a.decision.replace("_", " "), _safe(a.approver) + reports.describe_origin(a.interactive), _safe(" ".join(a.detail.split())[:80])] for a in decisions]))  # fmt: skip
     typer.echo("\nTimeline:")
     for tr in session.store.transitions(task_id):
         typer.echo(f"  {_when(tr.at)}  {tr.from_status.value if tr.from_status else '-':<18} -> {tr.to_status.value:<18} {_safe(tr.reason or '')}")
@@ -476,7 +492,7 @@ def approve(
         commit = False if yes else typer.confirm(f"Commit these changes to branch {t.branch}? (local only: nothing is merged or pushed)", default=False)
     if commit and message is None and not yes:
         message = typer.prompt("Commit message", default=t.task_description.splitlines()[0][:72])
-    done = orch.approve(task_id, commit=commit, message=message)
+    done = orch.approve(task_id, commit=commit, message=message, approver=_approver())
     typer.secho(f"Approved. Task {task_id} is {done.status.value}.", fg=typer.colors.GREEN, bold=True)
     typer.echo(f"Committed {done.committed_sha} on {done.branch}. Merging is up to you." if done.committed_sha else f"Changes are uncommitted in {done.worktree_path}.")
 
@@ -486,7 +502,7 @@ def approve(
 def reject(ctx: typer.Context, task_id: str, reason: Annotated[str, typer.Option("--reason", help="Why the result is not accepted.")], repo: RepoOpt = None) -> None:
     """Decline a verified task. Nothing is committed; the worktree stays for inspection until `clean`."""
     session = _open_for_task(ctx, task_id, repo)
-    done = _orchestrator(session).reject(task_id, reason)
+    done = _orchestrator(session).reject(task_id, reason, approver=_approver())
     typer.echo(f"Task {task_id} is {done.status.value} (rejected).")
 
 
@@ -595,7 +611,7 @@ def plan_approve(ctx: typer.Context, task_id: str, repo: RepoOpt = None, yes: Ye
     if not yes and not typer.confirm("Approve this plan and let the implementer start? (nothing is committed, merged or pushed)", default=False):
         typer.echo("Not approved. The task is still waiting for your decision.")
         raise typer.Exit(1)
-    _foreground(session, task_id, lambda: orch.approve_plan(task_id))
+    _foreground(session, task_id, lambda: orch.approve_plan(task_id, _approver()))
 
 
 @plan_app.command("reject")
@@ -603,7 +619,7 @@ def plan_approve(ctx: typer.Context, task_id: str, repo: RepoOpt = None, yes: Ye
 def plan_reject(ctx: typer.Context, task_id: str, reason: Annotated[str, typer.Option("--reason", help="Why the plan is not accepted.")], repo: RepoOpt = None) -> None:
     """Decline the investigation. Nothing was implemented (or work stays in the worktree until `clean`); the task is cancelled."""
     session, orch = _plan_session(ctx, task_id, repo)
-    done = orch.reject_plan(task_id, reason)
+    done = orch.reject_plan(task_id, reason, _approver())
     typer.echo(f"Task {task_id} is {done.status.value} (plan rejected).")
 
 
@@ -612,7 +628,7 @@ def plan_reject(ctx: typer.Context, task_id: str, reason: Annotated[str, typer.O
 def plan_revise(ctx: typer.Context, task_id: str, feedback: Annotated[str, typer.Option("--feedback", help="What the planner should change or look at again.")], repo: RepoOpt = None) -> None:
     """Ask the planner to investigate again with your feedback. The result is a new version you must approve."""
     session, orch = _plan_session(ctx, task_id, repo)
-    _foreground(session, task_id, lambda: orch.revise_plan(task_id, feedback))
+    _foreground(session, task_id, lambda: orch.revise_plan(task_id, feedback, _approver()))
 
 
 # ------------------------------------------------------------------- tickets
