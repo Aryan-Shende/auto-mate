@@ -369,7 +369,7 @@ class Orchestrator:
         folder = tickets.attachments_dir(ticket.ticket_id).resolve()
         for attachment in ticket.attachments:
             tickets.read_attachment(ticket.ticket_id, attachment)  # fails closed if one was replaced or removed
-        listing = "\n".join(f"- {folder / a.file} ({a.mime}, {a.size} bytes), named {a.name!r}" for a in ticket.attachments)
+        listing = "\n".join(f"- {folder / a.file} ({a.mime}, {a.size} bytes), original name {a.name!r}; the plan.image_notes key is the file name {a.file!r}" for a in ticket.attachments)
         return folder, listing, [a.file for a in ticket.attachments]
 
     def _impl_route(self, run: _Run) -> Route:

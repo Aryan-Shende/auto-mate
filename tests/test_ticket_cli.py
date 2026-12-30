@@ -392,6 +392,15 @@ def test_create_attaches_images_and_show_lists_them(env, tmp_path):
     assert "2 image(s)" in out
     shown = ok(env.invoke("ticket", "show", env.ticket_id(out), "--repo", str(env.repo)))
     assert "before.png (image/png, " in shown and "after.gif (image/gif, " in shown and "[in Plane]" not in shown
+    assert all(f.name in shown for f in evidence_dir(env, env.ticket_id(out)).iterdir())  # the key the plan's image notes use
+
+
+def test_show_strips_terminal_escapes_from_an_image_name(env, tmp_path):
+    out = ok(env.create(None, "--attach", str(image(tmp_path, "shot.png"))))
+    tid = env.ticket_id(out)
+    (path,) = env.home.root.glob(f"projects/*/tickets/{tid}.json")
+    path.write_text(path.read_text().replace("shot.png", "evil\\u0007.png"))  # a hand-edited ticket
+    assert "\x07" not in ok(env.invoke("ticket", "show", tid, "--repo", str(env.repo)))
 
 
 def test_a_file_that_is_not_an_image_is_refused_and_no_ticket_is_saved(env, tmp_path):
@@ -455,7 +464,7 @@ def test_the_planner_gets_the_ticket_images_and_one_read_rule_for_exactly_that_f
     ok(env.invoke("run", "--ticket", tid, "--repo", str(env.repo)))
     (request,) = env.executor.requests
     folder = evidence_dir(env, tid)
-    assert f"- {folder / name} (image/png, {len(PNG)} bytes), named 'evidence.png'" in request.prompt
+    assert f"- {folder / name} (image/png, {len(PNG)} bytes), original name 'evidence.png'; the plan.image_notes key is the file name {name!r}" in request.prompt
     assert "Record what you saw in `plan.image_notes`" in request.prompt  # the planner is actually asked for the notes
     assert [r for r in request.allowed_tools if r.startswith("Read(/")] == [f"Read(/{folder.as_posix()}/**)"]  # `//path` = absolute
     assert "Read(./**)" in request.allowed_tools and not {"Edit", "Write"} & set(request.tools or [])

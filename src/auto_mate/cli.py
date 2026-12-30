@@ -693,7 +693,7 @@ def ticket_show(ctx: typer.Context, ticket_id: str, repo: RepoOpt = None) -> Non
         if items:
             typer.echo(f"\n{heading}:\n" + "\n".join(f"  - {i}" for i in items))
     if t.attachments:
-        typer.echo(f"\nImages (in {TicketStore(session.project.tickets_dir).attachments_dir(ticket_id)}):\n" + "\n".join(f"  - {a.name} ({a.mime}, {_kb(a.size)})" + (" [in Plane]" if a.plane_asset_id else "") for a in t.attachments))
+        typer.echo(f"\nImages (in {TicketStore(session.project.tickets_dir).attachments_dir(ticket_id)}):\n" + "\n".join(f"  - {a.file}  {_safe(a.name)} ({a.mime}, {_kb(a.size)})" + (" [in Plane]" if a.plane_asset_id else "") for a in t.attachments))
     for ref in t.external:
         typer.echo(f"\nPublished to {ref.system}: work item {ref.external_id}" + (f" (#{ref.sequence_id})" if ref.sequence_id else "") + f" on {_when(ref.published_at)}")
     if tasks:
@@ -725,7 +725,7 @@ def ticket_publish(
     typer.echo(f"  title:    {_safe(ticket.title)}\n  priority: {ticket.priority}\n  content:  summary, {len(ticket.acceptance_criteria)} acceptance criteria"
                + (", reproduction" if ticket.kind == "bug" else "") + f"\n  api key:  ${plane_cfg.api_key_env} is {'set' if client.api_key_present() else 'NOT set'}")  # fmt: skip
     for a in pending:
-        typer.echo(f"  image:    {a.name} ({a.mime}, {_kb(a.size)})")
+        typer.echo(f"  image:    {_safe(a.name)} ({a.mime}, {_kb(a.size)})")
     if pending:
         typer.echo(f"  The images are uploaded as they are, with any metadata inside them. Look at them first: {store.attachments_dir(ticket_id)}")
     if dry_run:
