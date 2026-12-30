@@ -135,16 +135,23 @@ uv tool install .               # puts `auto-mate` on your PATH (the skill calls
 auto-mate install-skill  # copies the skill to ~/.claude/skills: available in every repo
 ```
 
+`install-skill` never overwrites a file that differs from the packaged one (you may have edited it). After you upgrade
+Auto-Mate, run `auto-mate install-skill --force` to replace the installed copy.
+
 Then, in Claude Code inside the repository (the skill is manual-only; Claude never starts it by itself):
 
 ```
 /build-fix-refactor-chore add rate limiting to the public API
 ```
 
-1. **Interview.** It reads the repo (read-only), then asks rounds of 3 to 5 questions: for a feature the problem,
-   desired behaviour, edge cases, out-of-scope, constraints and how we will know it is done; for a bug the exact
-   reproduction, expected vs actual, and a regression-test criterion. It pushes back on vague criteria ("how would a
-   test check that?") and never invents requirements.
+1. **Interview.** It reads the repo (read-only) and starts with what it found, each point with a `path:line`, and says
+   in one sentence what it understood. Then it asks 1 to 3 questions per round. Each question builds on a finding or an
+   earlier answer, and it never asks what the code already answers. It has its own topics for a feature, a bug, a
+   refactor and a chore; a refactor or a chore is stored as a `feature` ticket whose title starts with `Refactor:` or
+   `Chore:` and that must keep the existing tests passing. A bug always gets a regression-test criterion. It pushes back
+   on vague criteria ("how would a test check that?"), does not ask for the priority (it defaults to `medium` and you can
+   change it in the draft), and writes every default it chose as an `(assumed)` line in the draft instead of inventing
+   requirements.
 2. **Draft and confirm.** You see the whole ticket and nothing is saved until you confirm it.
 3. **Save.** `auto-mate ticket create` validates it (a bug must have reproduction steps, every ticket needs
    testable acceptance criteria) and stores it under the project's own `tickets/` directory, together with any
@@ -154,6 +161,18 @@ Then, in Claude Code inside the repository (the skill is manual-only; Claude nev
    criteria become the task's **binding** criteria (the planner cannot replace them), the ticket title becomes the
    commit subject if you later approve with a commit, and the ticket's status is derived from its tasks
    (`open`, `in progress`, `awaiting approval`, `done`), so the two cannot disagree.
+
+**Writing style.** The skill is written in Simplified Technical English (ASD-STE100, Issue 9), and it tells Claude to
+write its findings, questions, answer options and the ticket text in the same style: one idea per sentence, 20 words or
+fewer, active voice, one word for one meaning, American spelling. Code, identifiers and screen text are copied exactly.
+A few house rules come on top: numbers as digits with a unit, values Claude chose marked `(assumed)`, and secrets
+removed from copied text. What this does and does not give you:
+
+- Only the core writing rules are used, not the approved-word dictionary. ASD publishes the dictionary free of charge, but
+  its terms bar reproducing it, so this repository holds no word list and no word is checked against one.
+- STE has no rules for questions or answer options. The sentence, verb and word rules are applied to them by analogy.
+- Nothing checks the text Claude writes. A test checks only the skill file itself: no sentence over 20 words, no
+  paragraph over 6 sentences, and the safety rules still present.
 
 **Evidence images.** The interview asks for screenshots that show the problem or the wanted result and attaches them by
 file path (`ticket create --attach FILE`, at most 5, 5 MB each; PNG, JPEG, GIF or WebP, judged by content, never SVG). An

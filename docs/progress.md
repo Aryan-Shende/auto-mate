@@ -279,3 +279,46 @@ outside the repository). Every arm resolved every task:
 Not verified: any variant run or any run on the mined tasks (the options and `mine` are tested against a scripted engine and a
 fake repository only), and nothing yet shows whether harder tasks separate the arms.
 
+
+## The interview skill: better questions, one writing style (branch `feat/interview-quality`)
+
+The packaged `/build-fix-refactor-chore` skill was rewritten (`SKILL.md` only; its tool permissions are unchanged, a test pins them).
+It was asked for because the questions it produced were generic: a fixed topic checklist asked in rounds of 3 to 5, so two real
+sessions got menus of guessed options ("what is the main problem?") and a "what priority?" question, and a refactor request was
+filed as a `feature`.
+
+- **What changed.** The interview starts from findings in the code, each with a `path:line`, and one sentence of what it
+  understood. It asks 1 to 3 questions per round, each based on a finding or an earlier answer, and never asks what the code
+  answers. It asks about a detail only if a different value would change what the loop builds or how a test checks it, and
+  writes every other default as `(assumed)`. It has its own topics for a feature, a bug, a refactor and a chore (the schema has
+  only `feature` and `bug`, so a refactor or a chore is a `feature` ticket titled `Refactor:` or `Chore:` with a "tests that exist
+  now pass, none deleted or skipped" criterion). It no longer asks for the priority (default `medium`, shown as assumed). An empty
+  request gets one plain question before anything else runs.
+- **Writing style.** The skill, the questions it asks and the ticket it writes use Simplified Technical English (ASD-STE100,
+  Issue 9). The rules were checked against two independent source sets before use, and that corrected the first draft: digits
+  with a unit are not an STE rule (kept as a house rule, labelled as one); "must" is not written before an imperative; "should" and
+  "may" are not STE words; no semicolons; American spelling. The STE specification and its dictionary are free to download, but
+  their terms bar reproducing them, so no word list is in this repository and nothing checks vocabulary. STE has no rules for
+  questions or answer options; the sentence, verb and word rules are applied to them by analogy. The exact-copy rule for code
+  and screen text, the secret exception to it, and the rule that "must" appears in a ticket only if the user said it is required
+  are house rules, added because rewriting a user's words into short sentences can change their meaning.
+- **How it was checked.** Two rounds of read-only model review (13 and 14 agents: a safety diff against the old text rule by
+  rule, an STE editor, a prompt-injection red team in round 2, simulated interviews on this repository, and a skeptic for up to 3 high or
+  medium findings per lens). Round 1 found real defects in the first rewrite: a "do not write until step 5" rule that contradicted its own items,
+  an approval rule weaker than the old one ("looks good" could count), a copy-exactly rule that outranked "never put a secret in a
+  ticket", silent defaults, "(Recommended)" that could label the options that publish or start the loop, and one thing with
+  several names (plan, investigation, report; run, loop). Round 2 found narrower gaps (approval timing, the list of what counts as
+  data, two Plane branches that could both match, a findings cap that contradicted "include each difference"). The findings that
+  a skeptic upheld, and the unverified ones that were plainly real, were fixed. Two findings that a skeptic refuted were not
+  taken, most low items were not, and of the 33 medium style findings in round 1 the rewrites that removed an ambiguity were
+  applied (one name per thing, one meaning per verb, clear pronouns) and the purely stylistic ones were not.
+- **Tests.** A test fails if any sentence in the skill is over 20 words (the STE limit for an instruction; the skill is all
+  instruction) or a paragraph or list item has more than 6 sentences. The pinned safety phrases were extended and each was
+  removed in turn to confirm the test fails. Four old phrases were reworded (run became loop, passive became active) and still pin
+  the same rules.
+- **Size.** The skill body grew from about 1,200 to about 2,800 words (about 2K more tokens each time the command is used).
+
+Not verified: a real interview. The simulated interviews are a model following the text with no human, so they show that the
+instructions can be followed and produce grounded questions (60 of 61 cited code facts were right in round 1), not that a person
+finds the questions better. No live capped comparison of old and new on the same requests has been run. Nothing checks the text
+Claude writes at run time; only the skill file is tested.

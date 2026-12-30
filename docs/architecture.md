@@ -44,7 +44,7 @@ reports.py · home.py/session.py (per-project layout + config layering) · confi
 | `stats.py` | Totals of recorded tokens and cost per role and model, repairs, calls that reported nothing, and spend per approved task | Pure; the numbers behind `auto-mate stats`, the measurement any claim about token efficiency has to rest on |
 | `evals/` (package) + `evals/corpus/` | Corpus loading, a hidden grader, three arms (single call, retry, the real loop), a runner with a hard spending cap, and the comparison report | Measurement outside the test suite: it is the one place real quota is spent on purpose, only from the command line, never under pytest |
 | `plane.py` | Plane work-item client (stdlib `urllib`), the presigned image upload, and idempotent `publish` | The one outward-facing integration; deliberately not behind an interface until a second tracker exists |
-| `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call |
+| `skills.py` + `skills/*/SKILL.md` | Packaged Claude Code slash command and its installer | The interview is a conversation, so it lives in the user's own session, not in a stateless agent call. Its text is Simplified Technical English; a test pins its length limits and its safety rules |
 
 ## State machine
 
