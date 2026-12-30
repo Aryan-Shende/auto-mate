@@ -16,6 +16,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from conftest import plain
 from fakes import FAKE_CLI, FakeExecutor, failure, result
 from harness import BAD, CRITERIA, GOOD, TASK, TEST, implement, plan_step, review
 from auto_mate.config import ClaudeConfig, RoutingConfig, build_config
@@ -833,7 +834,7 @@ def test_validate_command_passes_a_good_corpus_and_fails_a_broken_one(tmp_path):
 
 def test_run_needs_a_cap(tmp_path):
     out = runner.invoke(evals_cli.app, ["run", "--out", str(tmp_path / "o"), "--corpus", str(mini_corpus(tmp_path))])
-    assert out.exit_code == 2 and "max-total-usd" in out.output
+    assert out.exit_code == 2 and "max-total-usd" in plain(out.output)  # typer colours its usage errors when GITHUB_ACTIONS is set
 
 
 def test_run_refuses_to_use_the_real_engine_inside_a_test_run(tmp_path, monkeypatch):
